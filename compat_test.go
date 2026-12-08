@@ -513,3 +513,29 @@ func TestManifestExpiryIsEnforcedOnUse(t *testing.T) {
 		t.Fatalf("an expired manifest must not be usable, got %v", err)
 	}
 }
+
+func TestClientUpdateWarnsWhenTheSharedTunnelIsInUse(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 32, installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.25"})
+	path, _ := leasePaths(f.cfg.localPort())
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lease := tunnelLease{Version: leaseVersion, Port: f.cfg.localPort(), Holders: []int{os.Getpid()}}
+	data, err := json.Marshal(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true}); code != 0 {
+		t.Fatalf("update failed: %d\n%s", code, buf.String())
+	}
+	if !strings.Contains(buf.String(), "currently in use by 1 client") {
+		t.Fatalf("the shared tunnel should be reported:/n%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "no tunnel is closed") {
+		t.Fatalf("the guarantee should be explicit:/n%s", buf.String())
+	}
+}

@@ -512,6 +512,19 @@ func runClientUpdate(cfg *Config, log *Logger, opts *options) int {
 	}
 	defer unlock()
 
+	// Another client may be using the shared tunnel right now. Replacing the
+	// official program files does not stop it, but the user should know: this
+	// command never ends anyone else's tunnel and never kills a client.
+	if leasePath, _ := leasePaths(cfg.localPort()); leasePath != "" {
+		if lease, ok := readTunnelLease(leasePath); ok {
+			if holders := pruneHolders(lease.Holders, 0, lease.HolderStarts); len(holders) > 0 {
+				outf("[i] the shared tunnel on 127.0.0.1:%s is currently in use by %d client(s).\n", cfg.localPort(), len(holders))
+				outln("    this command replaces program files only: no tunnel is closed and no client is stopped.")
+				outln("    a client that is running right now keeps its loaded copy until it exits.")
+			}
+		}
+	}
+
 	outln("[1/5] installed official clients")
 	ic := detectClientsFunc()
 	if ic.CLIPath == "" {

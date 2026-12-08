@@ -253,7 +253,7 @@ def cmd_keygen(args) -> int:
 def go_build(out_path: str, pkg: str, goos: str, goarch: str, ldflags: str) -> None:
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="0")
-    cmd = ["go", "build", "-trimpath"]
+    cmd = ["go", "build", "-trimpath", "-buildvcs=false"]
     if ldflags:
         cmd += ["-ldflags", ldflags]
     cmd += ["-o", out_path, pkg]

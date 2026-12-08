@@ -163,7 +163,7 @@ def find_official(name: str, want_sha: str) -> str:
 def go_build(out_path: str, pkg: str, goos: str, goarch: str, ldflags: str = "") -> None:
     env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="0")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    cmd = ["go", "build", "-trimpath"]
+    cmd = ["go", "build", "-trimpath", "-buildvcs=false"]
     if ldflags:
         cmd += ["-ldflags", ldflags]
     cmd += ["-o", out_path, pkg]
