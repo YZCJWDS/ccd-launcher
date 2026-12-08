@@ -225,9 +225,6 @@ func main() {
 	if opts.action == actRollback {
 		os.Exit(runRollback(cfg, log))
 	}
-	if opts.action == actGUI {
-		os.Exit(runGUI(cfg, log, opts))
-	}
 
 	// Low-frequency, non-blocking update bookkeeping. It never prints from the
 	// background, never waits for the network and never changes the outcome of
@@ -236,6 +233,10 @@ func main() {
 	case actLaunch, actResume, actNew, actSessions, actOpen, actVerify, actLogin, actGUI:
 		cleanupUpdateLeftovers()
 		maybeBackgroundUpdateCheck(cfg, log)
+	}
+
+	if opts.action == actGUI {
+		os.Exit(runGUI(cfg, log, opts))
 	}
 
 	if opts.interactiveSession() {
