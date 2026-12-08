@@ -170,12 +170,50 @@ def go_build(out_path: str, pkg: str, goos: str, goarch: str, ldflags: str = "")
     subprocess.run(cmd, cwd=LAUNCHER, env=env, check=True)
 
 
-def build_binaries(bin_dir: str, version: str) -> None:
-    go_build(os.path.join(bin_dir, "CCD.exe"), ".", "windows", "amd64")
+def read_deploy_ldflags(path: str) -> str:
+    """Link-time deployment profile (server address, TLS fingerprint, host key).
+
+    It comes from an UNTRACKED local file so the public source carries none of
+    it; a package built without it is a public build and asks the user for the
+    server during onboarding.
+    """
+    if not path or not os.path.isfile(path):
+        return ""
+    mapping = [
+        ("CCD_DEPLOY_SSH_HOST", "deploySSHHost"),
+        ("CCD_DEPLOY_SSH_PORT", "deploySSHPort"),
+        ("CCD_DEPLOY_SERVER_PORT", "deployServerPort"),
+        ("CCD_DEPLOY_SERVER_URL", "deployServerURL"),
+        ("CCD_DEPLOY_CERT_SHA256", "deployCertSHA256"),
+        ("CCD_DEPLOY_KNOWN_HOSTS", "deployKnownHostsLine"),
+        ("CCD_DEPLOY_TUNNEL_USER", "deployTunnelUser"),
+        ("CCD_LAUNCHER_REPO", "deployLauncherRepo"),
+    ]
+    values = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            values[k.strip()] = v.strip()
+    parts = []
+    for key, var in mapping:
+        value = values.get(key, "")
+        if not value:
+            continue
+        if '"' in value or "\n" in value:
+            raise BuildError(f"{key} 含引号或换行，无法安全注入")
+        parts.append(f'-X "main.{var}={value}"')
+    return " ".join(parts)
+
+
+def build_binaries(bin_dir: str, version: str, deploy_ldflags: str = "") -> None:
+    go_build(os.path.join(bin_dir, "CCD.exe"), ".", "windows", "amd64", deploy_ldflags)
     go_build(os.path.join(bin_dir, "CCD-GUI.exe"), "./cmd/ccdgui", "windows", "amd64",
              f"-X main.buildVersion={version}")
-    go_build(os.path.join(bin_dir, "ccd-linux-amd64"), ".", "linux", "amd64")
-    go_build(os.path.join(bin_dir, "ccd-linux-arm64"), ".", "linux", "arm64")
+    go_build(os.path.join(bin_dir, "ccd-linux-amd64"), ".", "linux", "amd64", deploy_ldflags)
+    go_build(os.path.join(bin_dir, "ccd-linux-arm64"), ".", "linux", "arm64", deploy_ldflags)
 
 
 def verify_binary_version(path: str, version: str, runnable: bool) -> None:
@@ -487,6 +525,8 @@ def parse_args() -> argparse.Namespace:
                    help="不重新编译，直接使用 --bin-dir 中已有的二进制（仍会校验版本）")
     p.add_argument("--allow-existing-out", action="store_true",
                    help="允许输出目录已存在且非空（默认拒绝，避免覆盖已有发布产物）")
+    p.add_argument("--deploy-env", default=os.path.join(LAUNCHER, "packaging", "deploy.local.env"),
+                   help="部署默认值文件（不随仓库分发；缺省则构建公开版本）")
     return p.parse_args()
 
 
@@ -524,8 +564,13 @@ def main() -> int:
     if args.skip_build:
         print(f"[*] 复用已有二进制：{bin_dir}")
     else:
+        deploy_ldflags = read_deploy_ldflags(os.path.abspath(args.deploy_env))
+        if deploy_ldflags:
+            print(f"[*] 注入部署默认值：{args.deploy_env}")
+        else:
+            print("[i] 未注入部署默认值：本次为公开构建")
         print(f"[*] 编译启动器 {launcher_ver} -> {bin_dir}")
-        build_binaries(bin_dir, launcher_ver)
+        build_binaries(bin_dir, launcher_ver, deploy_ldflags)
     verify_binaries(bin_dir, launcher_ver)
 
     os.makedirs(out_dir, exist_ok=True)
