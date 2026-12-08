@@ -921,3 +921,38 @@ func TestSelfUpdateEndToEndWithRealBinaries(t *testing.T) {
 		t.Fatalf("rollback copy reports %q err=%v", prev, err)
 	}
 }
+
+func TestUpdateCheckMigratesAnOldConfigWithoutLosingFields(t *testing.T) {
+	buf := captureOutput(t)
+	testHome(t)
+	priv := newTestSigner(t)
+	files, _ := releaseFiles(priv, "1.7.0")
+	newFakeRelease(t, "v1.7.0", files)
+
+	if err := os.MkdirAll(filepath.Dir(configPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"ssh_mode":"ssh","ssh_host":"203.0.113.9","expected_ccdt_version":"0.3.25","future_field":{"keep":"me"}}`
+	if err := os.WriteFile(configPath(), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := loadConfig()
+	cfg.LauncherRepo = "owner/repo" // the build profile; the file has no such field
+	if code := runUpdateCheck(cfg, nil); code != 0 {
+		t.Fatalf("check failed: %d\n%s", code, buf.String())
+	}
+	data, _ := os.ReadFile(configPath())
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("config is not valid JSON: %v", err)
+	}
+	if string(m["future_field"]) == "" {
+		t.Fatalf("unknown field lost: %s", data)
+	}
+	if _, ok := m["launcher_repo"]; !ok {
+		t.Fatalf("launcher_repo was not migrated: %s", data)
+	}
+	if !strings.Contains(string(data), `"expected_ccdt_version": "0.3.25"`) {
+		t.Fatalf("the pinned official version changed: %s", data)
+	}
+}

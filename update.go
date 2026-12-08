@@ -432,6 +432,7 @@ func printUpdateCheckResult(cfg *Config, rel *ghRelease) {
 
 // runUpdateCheck implements `ccd update --check`.
 func runUpdateCheck(cfg *Config, log *Logger) int {
+	_ = migrateConfig(cfg)
 	repo := launcherRepo(cfg)
 	if repo == "" {
 		outln("[!] launcher_repo is not configured, so no update channel is known.")
@@ -476,6 +477,7 @@ func runSelfUpdate(cfg *Config, log *Logger) int {
 		outln("    set it in ~/.ccd/config.json (\"launcher_repo\": \"owner/repo\")")
 		return 1
 	}
+	_ = migrateConfig(cfg)
 	target, err := selfBinaryPath()
 	if err != nil {
 		fail("%v", err)

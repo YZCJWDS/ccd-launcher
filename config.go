@@ -113,14 +113,18 @@ func backupConfig() {
 }
 
 // migrateConfig adds the fields v1.6.0 introduced to an existing config
-// without touching anything else. It is safe to call on every start: it only
-// writes when something actually changed.
+// without touching anything else. It is safe to call on every update command:
+// it only writes when a field is actually missing, and a field that exists but
+// is empty is left exactly as the user wrote it.
 func migrateConfig(cfg *Config) error {
 	if cfg == nil {
 		return nil
 	}
 	changed := false
-	if cfg.LauncherRepo == "" {
+	if _, err := os.Stat(configPath()); err != nil {
+		return nil // nothing on disk yet; the normal save path handles it
+	}
+	if cfg.LauncherRepo == "" && !configFieldPresent("launcher_repo") {
 		cfg.LauncherRepo = launcherRepoDefault()
 		changed = true
 	}

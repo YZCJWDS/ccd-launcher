@@ -511,6 +511,7 @@ func runClientUpdate(cfg *Config, log *Logger, opts *options) int {
 		return 1
 	}
 	defer unlock()
+	_ = migrateConfig(cfg)
 
 	// Another client may be using the shared tunnel right now. Replacing the
 	// official program files does not stop it, but the user should know: this
