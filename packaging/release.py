@@ -40,6 +40,7 @@ REPO = os.path.dirname(LAUNCHER)
 DEFAULT_KEY = os.path.join(REPO, "secrets", "ccd-release-ed25519.json")
 DEFAULT_COMPAT = os.path.join(LAUNCHER, "packaging", "compat.json")
 DEFAULT_GITEE_REPO = "yzcjwds/ccd-launcher"
+DEFAULT_GITHUB_REPO = "YZCJWDS/ccd-launcher"
 UPGRADE_TEMPLATE = os.path.join(LAUNCHER, "packaging", "first_upgrade_template.sh")
 
 # Directories that hold the v1.4.0 production artefacts. Never written to.
@@ -354,6 +355,7 @@ def cmd_build(args) -> int:
         "@SHA_AMD64@": sha256_file(os.path.join(out_dir, f"ccd-{version}-linux-amd64")),
         "@SHA_ARM64@": sha256_file(os.path.join(out_dir, f"ccd-{version}-linux-arm64")),
         "@PUBKEY_PEM@": pub_pem,
+        "@GITHUB_REPO@": args.github_repo,
     }
     for k, v in replacements.items():
         script = script.replace(k, v)
@@ -463,6 +465,8 @@ def parse_args(argv=None):
     b.add_argument("--compat", default=DEFAULT_COMPAT)
     b.add_argument("--gitee-repo", default=DEFAULT_GITEE_REPO,
                    help="Gitee owner/repo embedded in the first-upgrade script")
+    b.add_argument("--github-repo", default=DEFAULT_GITHUB_REPO,
+                   help="GitHub mirror embedded in the first-upgrade script config")
     b.add_argument("--skip-build", action="store_true")
     b.add_argument("--allow-existing-out", action="store_true")
     b.set_defaults(func=cmd_build)

@@ -137,11 +137,17 @@ the signing key from the `CCD_RELEASE_KEY` secret, builds, signs, verifies and
 publishes the release. The workflow fails rather than publishing anything
 unsigned.
 
-For Gitee, `packaging/gitee_release.py publish --version 1.6.1` creates the
-release, uploads every asset, then downloads each one again and compares its
-SHA256 with the locally signed file. The token is read from
-`../secrets/gitee-token.txt`, `GITEE_TOKEN` or the git credential helper and is
-never printed.
+For Gitee and GitHub together:
+
+```bash
+python packaging/publish_release.py --version 1.6.1
+```
+
+It is idempotent: an existing release is reused, missing assets are uploaded,
+uploads are retried, and every asset is downloaded back from BOTH platforms and
+compared with the local signed file (and with each other). Gitee uses a token
+from `../secrets/gitee-token.txt`, `GITEE_TOKEN` or the git credential helper;
+GitHub uses the official `gh auth login` session. No token is ever printed.
 
 ## Repository layout
 

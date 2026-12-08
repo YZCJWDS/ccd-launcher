@@ -13,6 +13,8 @@
 - 下载地址限制在 gitee.com / github.com，签名与 SHA256 校验保持不变，仍使用 v1.6.0 的 Ed25519 密钥。
 - 新增 `packaging/gitee_release.py`：创建 Gitee 发行版、上传附件、**回读每个附件并比对 SHA256**；
   未通过本地签名校验时拒绝发布；token 只从文件/环境变量/git 凭据读取，不打印。
+- 新增 `packaging/publish_release.py`：一次命令发布 Gitee + GitHub，幂等、失败重试、缺失附件补传，
+  最后从两个平台回读全部附件并与本地签名文件交叉比对；GitHub 使用 `gh auth login` 官方会话。
 - 新增首次升级脚本 `ccd-first-upgrade-<ver>.sh`（随发布提供）：识别架构与安装路径、
   拒绝在会话运行中升级、固定 SHA256 + 可选 Ed25519 校验、备份、原子替换、
   配置迁移、`-version`/`-check`、PATH 重复报告与回滚命令。

@@ -20,6 +20,7 @@ BIN_ARM64="ccd-$VERSION-linux-arm64"
 SHA_AMD64="@SHA_AMD64@"
 SHA_ARM64="@SHA_ARM64@"
 PUBKEY_PEM="@PUBKEY_PEM@"
+GITHUB_REPO="@GITHUB_REPO@"
 API="https://gitee.com/api/v5/repos/$REPO/releases?per_page=100"
 DL="https://gitee.com/$REPO/releases/download/$TAG"
 
@@ -142,16 +143,41 @@ if ! "$CCD_REAL" -version 2>/dev/null | grep -q " $VERSION "; then
 fi
 say "[+] $( "$CCD_REAL" -version )"
 
-# 7. Config migration: the launcher adds any missing field itself (Gitee is the
-#    default source) and preserves every existing value and unknown field.
+# 7. Config: pin the preferred Gitee source and the GitHub mirror, preserving
+#    every existing key, value and the file mode.
+if [ -n "$GITHUB_REPO" ] && command -v python3 >/dev/null 2>&1; then
+  python3 - "$CFG" "$REPO" "$GITHUB_REPO" <<'PYCFG'
+import json, os, sys, tempfile
+path, gitee, github = sys.argv[1], sys.argv[2], sys.argv[3]
+cfg = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+cfg["gitee_repo"] = gitee
+cfg["launcher_repo"] = github
+cfg["update_source"] = "gitee"
+os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+mode = (os.stat(path).st_mode & 0o777) if os.path.exists(path) else 0o600
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config-", suffix=".tmp")
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+os.chmod(tmp, mode)
+os.replace(tmp, path)
+print("[+] config: gitee_repo=%s launcher_repo=%s update_source=gitee" % (gitee, github))
+PYCFG
+fi
+
+# 8. Config migration: the launcher adds any missing field itself and preserves
+#    every existing value and unknown field.
 say "[*] migrating the configuration (no setup, no login) ..."
 "$CCD_REAL" update --check || say "[i] update check did not complete (offline?); the config migration already ran"
 
-# 8. Read-only diagnostics; a down tunnel is not an upgrade failure.
+# 9. Read-only diagnostics; a down tunnel is not an upgrade failure.
 say "[*] ccd -check ..."
 "$CCD_REAL" -check || say "[i] ccd -check reported a problem; the launcher itself is installed"
 
-# 9. Report duplicate launchers left in PATH.
+# 10. Report duplicate launchers left in PATH.
 say ""
 say "[i] launcher copies in PATH:"
 FOUND=0
