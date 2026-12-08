@@ -83,8 +83,8 @@ func TestParseProjectDir(t *testing.T) {
 		t.Fatalf("action = %q", o.action)
 	}
 
-	o = mustParse(t, "-p", "/home/yzc/piper x", "-r")
-	if o.action != actResume || o.projectDir != "/home/yzc/piper x" {
+	o = mustParse(t, "-p", "/home/developer/piper x", "-r")
+	if o.action != actResume || o.projectDir != "/home/developer/piper x" {
 		t.Fatalf("action=%q project=%q", o.action, o.projectDir)
 	}
 	if !reflect.DeepEqual(o.ccdtArgs(), []string{"-r"}) {
