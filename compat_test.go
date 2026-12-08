@@ -194,15 +194,13 @@ func TestRefreshCompatVerifiesSignatureExpiryAndRollback(t *testing.T) {
 	m, _ := embeddedCompat()
 	m.ManifestVersion = 3
 	body, _ := json.Marshal(m)
-	f := newFakeRelease(t, "v9.9.9", map[string][]byte{
+	f := newFakeGiteeRelease(t, "v9.9.9", map[string][]byte{
 		compatCacheName:    body,
 		compatCacheSigName: signBytes(priv, body),
 	})
-	oldBase := compatBaseURLFunc
-	compatBaseURLFunc = func(string) string { return f.srv.URL + "/download/" }
-	t.Cleanup(func() { compatBaseURLFunc = oldBase })
+	cfg := updateCfgGitee()
 
-	got, note, err := refreshCompat(updateCfg())
+	got, note, err := refreshCompat(cfg)
 	if err != nil || note != "" {
 		t.Fatalf("refresh failed: %v %s", err, note)
 	}
@@ -218,7 +216,7 @@ func TestRefreshCompatVerifiesSignatureExpiryAndRollback(t *testing.T) {
 	body2, _ := json.Marshal(m)
 	f.files[compatCacheName] = body2
 	f.files[compatCacheSigName] = signBytes(priv, body2)
-	if _, _, err := refreshCompat(updateCfg()); err == nil || !strings.Contains(err.Error(), "rollback") {
+	if _, _, err := refreshCompat(cfg); err == nil || !strings.Contains(err.Error(), "rollback") {
 		t.Fatalf("a manifest rollback must be refused, got %v", err)
 	}
 
@@ -228,14 +226,14 @@ func TestRefreshCompatVerifiesSignatureExpiryAndRollback(t *testing.T) {
 	body3, _ := json.Marshal(m)
 	f.files[compatCacheName] = body3
 	f.files[compatCacheSigName] = signBytes(priv, body3)
-	if _, _, err := refreshCompat(updateCfg()); err == nil || !strings.Contains(err.Error(), "expired") {
+	if _, _, err := refreshCompat(cfg); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("an expired manifest must be refused, got %v", err)
 	}
 
 	// Wrong signature.
 	_, rogue, _ := ed25519.GenerateKey(rand.Reader)
 	f.files[compatCacheSigName] = signBytes(rogue, body3)
-	if _, _, err := refreshCompat(updateCfg()); err == nil || !strings.Contains(err.Error(), "signature") {
+	if _, _, err := refreshCompat(cfg); err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Fatalf("a bad signature must be refused, got %v", err)
 	}
 }

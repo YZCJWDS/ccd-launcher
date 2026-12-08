@@ -1,5 +1,23 @@
 # 版本记录
 
+## v1.6.1（2026-12-08）
+
+主题：Gitee 发布与双源在线更新。
+
+- 新增 **Gitee 首选更新源**：读取 `/api/v5/repos/{owner}/{repo}/releases` 列表，
+  只接受正式（非 prerelease）且 tag 为 `x.y.z` 的版本，按版本号取最高；Gitee 自动生成的
+  tag 源码包（`/archive/`）不会被当作发布产物。
+- **GitHub 备用源**：配置 `launcher_repo` 后启用；两源都可用时取较新版本，绝不因镜像版本较旧而降级。
+- `update_source`（`gitee` 默认 / `github`）决定优先顺序；任一源失败只报告，不影响已安装版本启动。
+- 兼容清单 `compat.json` 改为从“实际选中的那个发布”读取，不再写死 GitHub URL。
+- 下载地址限制在 gitee.com / github.com，签名与 SHA256 校验保持不变，仍使用 v1.6.0 的 Ed25519 密钥。
+- 新增 `packaging/gitee_release.py`：创建 Gitee 发行版、上传附件、**回读每个附件并比对 SHA256**；
+  未通过本地签名校验时拒绝发布；token 只从文件/环境变量/git 凭据读取，不打印。
+- 新增首次升级脚本 `ccd-first-upgrade-<ver>.sh`（随发布提供）：识别架构与安装路径、
+  拒绝在会话运行中升级、固定 SHA256 + 可选 Ed25519 校验、备份、原子替换、
+  配置迁移、`-version`/`-check`、PATH 重复报告与回滚命令。
+- 配置迁移改为**只补缺失字段**，绝不使用内存中的默认值覆盖用户已有配置。
+
 本文件只记录**启动器自身**的版本。官方 CC Desk Tunnel 客户端版本与兼容性由
 `packaging/compat.json`（签名后随发布提供）决定，不再需要为了跟进官方版本而修改
 启动器源码并重新编译。

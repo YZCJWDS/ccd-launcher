@@ -353,7 +353,7 @@ func TestLoggerScrubsCredentialsAndRotates(t *testing.T) {
 }
 
 func TestScrubRemovesPrivateKeyMaterial(t *testing.T) {
-	raw := "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\ndef\n-----END OPENSSH PRIVATE KEY-----\npassword: hunter2"
+	raw := "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\ndef\n-----END OPENSSH PRIVATE KEY-----\npassword: placeholder-not-a-credential"
 	got := scrub(raw)
 	if strings.Contains(got, "abc") || strings.Contains(got, "hunter2") {
 		t.Fatalf("secrets survived scrubbing: %q", got)

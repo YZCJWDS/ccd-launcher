@@ -39,6 +39,8 @@ LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(LAUNCHER)
 DEFAULT_KEY = os.path.join(REPO, "secrets", "ccd-release-ed25519.json")
 DEFAULT_COMPAT = os.path.join(LAUNCHER, "packaging", "compat.json")
+DEFAULT_GITEE_REPO = "yzcjwds/ccd-launcher"
+UPGRADE_TEMPLATE = os.path.join(LAUNCHER, "packaging", "first_upgrade_template.sh")
 
 # Directories that hold the v1.4.0 production artefacts. Never written to.
 PROTECTED_DIRS = [
@@ -339,6 +341,28 @@ def cmd_build(args) -> int:
         shutil.copyfile(built["windows/gui"], dst)
         staged.append(name)
 
+    # The first-upgrade script carries the pinned digests and the public key,
+    # so it is generated after the binaries exist and is itself published.
+    script_name = f"ccd-first-upgrade-{version}.sh"
+    script_path = os.path.join(out_dir, script_name)
+    pub_pem = public_key_pem(key["public_key_b64"])
+    with open(UPGRADE_TEMPLATE, "r", encoding="utf-8") as f:
+        script = f.read()
+    replacements = {
+        "@VERSION@": version,
+        "@REPO@": args.gitee_repo,
+        "@SHA_AMD64@": sha256_file(os.path.join(out_dir, f"ccd-{version}-linux-amd64")),
+        "@SHA_ARM64@": sha256_file(os.path.join(out_dir, f"ccd-{version}-linux-arm64")),
+        "@PUBKEY_PEM@": pub_pem,
+    }
+    for k, v in replacements.items():
+        script = script.replace(k, v)
+    if "@" + "VERSION" + "@" in script:
+        raise ReleaseError("the upgrade script template was not fully substituted")
+    write_lf(script_path, script)
+    os.chmod(script_path, 0o755)
+    staged.append(script_name)
+
     compat_src = os.path.abspath(args.compat or DEFAULT_COMPAT)
     compat = load_compat(compat_src)
     compat_dst = os.path.join(out_dir, "compat.json")
@@ -366,6 +390,16 @@ def cmd_build(args) -> int:
     print(f"[+] 发布目录：{out_dir}")
     print("[i] 上传到 GitHub Release 时保持文件名不变；启动器按文件名选择产物。")
     return 0
+
+
+def public_key_pem(pub_b64: str) -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    pub = ed25519.Ed25519PublicKey.from_public_bytes(base64.b64decode(pub_b64))
+    return pub.public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
 
 
 def verify_release_dir(directory: str, pub_b64: str) -> None:
@@ -427,6 +461,8 @@ def parse_args(argv=None):
     b.add_argument("--key-file", default=DEFAULT_KEY)
     b.add_argument("--deploy-env", default=os.path.join(LAUNCHER, "packaging", "deploy.local.env"))
     b.add_argument("--compat", default=DEFAULT_COMPAT)
+    b.add_argument("--gitee-repo", default=DEFAULT_GITEE_REPO,
+                   help="Gitee owner/repo embedded in the first-upgrade script")
     b.add_argument("--skip-build", action="store_true")
     b.add_argument("--allow-existing-out", action="store_true")
     b.set_defaults(func=cmd_build)

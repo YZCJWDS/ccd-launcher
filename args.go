@@ -421,7 +421,7 @@ management:
   ccd -install-ccdt        install/repair ccdt via the OFFICIAL installer (SHA256 verified, version pinned)
   ccd -login               run the official ` + "`ccdt login`" + ` (you type the token)
 
-updates (v1.6.0):
+updates (v1.6.1):
   ccd update --check       ask GitHub Releases whether a newer launcher exists (changes nothing)
   ccd update               install the newer launcher (Ed25519-signed, SHA256 verified, health checked)
   ccd rollback             restore the launcher binary kept by the last ` + "`ccd update`" + `
@@ -431,11 +431,13 @@ updates (v1.6.0):
   ccd update --client --rollback
                            reinstall the official client version replaced by the last client update
 
-  The launcher never installs a prerelease, never downgrades automatically, never
-  downloads from a mirror, and never upgrades the server. A background check runs
-  at most once per 24h and only prints a one-line hint; it never delays startup and
-  never blocks a working version when GitHub is unreachable. Turn it off with
-  "update_check": false in ~/.ccd/config.json.
+  Gitee is the preferred update source; a GitHub mirror is used as a fallback
+  once "launcher_repo" is configured ("update_source" picks the first one).
+  The launcher never installs a prerelease, never downgrades automatically, and
+  never upgrades the server. A background check runs at most once per 24h and
+  only prints a one-line hint; it never delays startup and never blocks a working
+  version when a source is unreachable. Turn it off with "update_check": false
+  in ~/.ccd/config.json.
 
 forwarding official options:
   ccd [command] -- --all | --json

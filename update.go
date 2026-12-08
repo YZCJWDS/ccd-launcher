@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,6 +86,7 @@ func updateCheckInterval(cfg *Config) time.Duration {
 
 type updateState struct {
 	CheckedAt        string `json:"checked_at,omitempty"`
+	Source           string `json:"source,omitempty"`
 	LatestVersion    string `json:"latest_version,omitempty"`
 	LatestTag        string `json:"latest_tag,omitempty"`
 	Repo             string `json:"repo,omitempty"`
@@ -129,8 +131,12 @@ type ghRelease struct {
 	Draft       bool      `json:"draft"`
 	Prerelease  bool      `json:"prerelease"`
 	PublishedAt time.Time `json:"published_at"`
+	CreatedAt   string    `json:"created_at"`
 	Body        string    `json:"body"`
 	Assets      []ghAsset `json:"assets"`
+
+	// Source is "gitee" or "github"; it is not part of either API response.
+	Source string `json:"-"`
 }
 
 func (r *ghRelease) version() string { return strings.TrimPrefix(strings.TrimSpace(r.TagName), "v") }
@@ -153,16 +159,16 @@ type httpStatusError struct {
 func (e *httpStatusError) Error() string {
 	switch e.Code {
 	case http.StatusTooManyRequests:
-		return fmt.Sprintf("GitHub rate limit reached (HTTP 429%s)", resetSuffix(e.Reset))
+		return fmt.Sprintf("release API rate limit reached (HTTP 429%s)", resetSuffix(e.Reset))
 	case http.StatusForbidden:
 		if e.Reset != "" {
-			return fmt.Sprintf("GitHub refused the request (HTTP 403, rate limit resets at %s)", e.Reset)
+			return fmt.Sprintf("release API refused the request (HTTP 403, rate limit resets at %s)", e.Reset)
 		}
-		return "GitHub refused the request (HTTP 403)"
+		return "release API refused the request (HTTP 403)"
 	case http.StatusNotFound:
 		return "no published release found (HTTP 404)"
 	default:
-		return fmt.Sprintf("GitHub returned HTTP %d", e.Code)
+		return fmt.Sprintf("release API returned HTTP %d", e.Code)
 	}
 }
 
@@ -179,45 +185,6 @@ func isRateLimit(err error) bool {
 		return se.Code == http.StatusTooManyRequests || se.Code == http.StatusForbidden
 	}
 	return false
-}
-
-// checkLatestRelease asks the GitHub Releases API for the newest published,
-// non-prerelease release. Anything else (draft, prerelease, branch content) is
-// not an update source.
-func checkLatestRelease(repo string) (*ghRelease, error) {
-	if !launcherRepoRe.MatchString(repo) {
-		return nil, fmt.Errorf("launcher_repo %q is not an owner/repo pair", repo)
-	}
-	url := strings.TrimRight(githubAPIBase, "/") + "/repos/" + repo + "/releases/latest"
-	req, err := http.NewRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", appName+"/"+appVersion)
-	resp, err := updateHTTPClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("cannot reach GitHub: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, &httpStatusError{Code: resp.StatusCode, URL: url, Reset: resp.Header.Get("X-RateLimit-Reset")}
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, fmt.Errorf("cannot read the release description: %w", err)
-	}
-	var rel ghRelease
-	if err := json.Unmarshal(body, &rel); err != nil {
-		return nil, fmt.Errorf("the release description is unreadable: %w", err)
-	}
-	if rel.Draft || rel.Prerelease {
-		return nil, errors.New("the newest release is a draft or a prerelease; it is not an update source")
-	}
-	if _, ok := compareVersions(rel.version(), "0.0.0"); !ok {
-		return nil, fmt.Errorf("release tag %q is not a plain x.y.z version", rel.TagName)
-	}
-	return &rel, nil
 }
 
 // assetNameFor is the exact file name this platform expects in a release.
@@ -241,6 +208,9 @@ func assetNameFor(goos, goarch, ver string) (string, error) {
 func downloadToFile(url, dst string, maxBytes int64) (int64, string, error) {
 	if !strings.HasPrefix(url, "https://") {
 		return 0, "", fmt.Errorf("refusing a non-HTTPS download URL: %s", url)
+	}
+	if u, err := neturl.Parse(url); err != nil || !downloadHostAllowedFunc(u.Hostname()) {
+		return 0, "", fmt.Errorf("refusing a download from an unexpected host: %s", url)
 	}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -418,10 +388,11 @@ func selfBinaryPath() (string, error) {
 func printUpdateCheckResult(cfg *Config, rel *ghRelease) {
 	ver := rel.version()
 	cmp, _ := compareVersions(ver, appVersion)
-	outf("[i] launcher %s (%s/%s), update channel %s\n", appVersion, runtime.GOOS, runtime.GOARCH, launcherRepo(cfg))
+	outf("[i] launcher %s (%s/%s), update source %s\n", appVersion, runtime.GOOS, runtime.GOARCH, describeSources(cfg))
+	outf("[i] newest published release: %s from %s (%s)\n", rel.TagName, rel.Source, rel.version())
 	switch {
 	case cmp > 0:
-		outf("[*] a newer launcher is available: %s -> %s (published %s)\n", appVersion, ver, rel.PublishedAt.Format("2006-01-02"))
+		outf("[*] a newer launcher is available: %s -> %s\n", appVersion, ver)
 		outln("    run `ccd update` to install it (Ed25519-signed release, verified before install)")
 	case cmp == 0:
 		outf("[+] already up to date (%s is the newest published release)\n", ver)
@@ -433,24 +404,26 @@ func printUpdateCheckResult(cfg *Config, rel *ghRelease) {
 // runUpdateCheck implements `ccd update --check`.
 func runUpdateCheck(cfg *Config, log *Logger) int {
 	_ = migrateConfig(cfg)
-	repo := launcherRepo(cfg)
-	if repo == "" {
-		outln("[!] launcher_repo is not configured, so no update channel is known.")
-		outln("    set it in ~/.ccd/config.json (\"launcher_repo\": \"owner/repo\"), or build with -X main.deployLauncherRepo=owner/repo")
+	if len(releaseSources(cfg)) == 0 {
+		outln("[!] no update source is configured.")
+		outln("    set \"gitee_repo\" (or \"launcher_repo\" for a GitHub mirror) in ~/.ccd/config.json")
 		return 1
 	}
-	rel, err := checkLatestRelease(repo)
+	rel, warnings, err := checkLatestRelease(cfg)
+	for _, w := range warnings {
+		outf("[i] source unavailable: %s\n", w)
+	}
 	st := loadUpdateState()
 	if err != nil {
-		st.Repo = repo
+		st.Repo = describeSources(cfg)
 		st.LastError = err.Error()
 		saveUpdateState(st)
 		if isRateLimit(err) {
-			outf("[!] GitHub is rate limiting this machine: %v\n", err)
+			outf("[!] a release API is rate limiting this machine: %v\n", err)
 			outln("    the launcher keeps working with the installed version; try again later")
 		} else {
 			outf("[!] cannot check for updates: %v\n", err)
-			outln("    GitHub being unreachable never blocks this launcher; try again later")
+			outln("    an unreachable source never blocks this launcher; the installed version keeps working")
 		}
 		log.logf("update check failed: %v", err)
 		return 1
@@ -458,7 +431,8 @@ func runUpdateCheck(cfg *Config, log *Logger) int {
 	st.CheckedAt = nowFunc().UTC().Format(time.RFC3339)
 	st.LatestVersion = rel.version()
 	st.LatestTag = rel.TagName
-	st.Repo = repo
+	st.Source = rel.Source
+	st.Repo = describeSources(cfg)
 	st.LastError = ""
 	saveUpdateState(st)
 	printUpdateCheckResult(cfg, rel)
@@ -471,10 +445,9 @@ func runSelfUpdate(cfg *Config, log *Logger) int {
 		outf("[!] %s\n", why)
 		return 1
 	}
-	repo := launcherRepo(cfg)
-	if repo == "" {
-		outln("[!] launcher_repo is not configured; nothing to update from.")
-		outln("    set it in ~/.ccd/config.json (\"launcher_repo\": \"owner/repo\")")
+	if len(releaseSources(cfg)) == 0 {
+		outln("[!] no update source is configured; nothing to update from.")
+		outln("    set \"gitee_repo\" (or \"launcher_repo\" for a GitHub mirror) in ~/.ccd/config.json")
 		return 1
 	}
 	_ = migrateConfig(cfg)
@@ -483,7 +456,10 @@ func runSelfUpdate(cfg *Config, log *Logger) int {
 		fail("%v", err)
 	}
 
-	release, err := checkLatestRelease(repo)
+	release, warnings, err := checkLatestRelease(cfg)
+	for _, w := range warnings {
+		outf("[i] source unavailable: %s\n", w)
+	}
 	if err != nil {
 		outf("[!] cannot check for updates: %v\n", err)
 		outln("    nothing was changed; the installed launcher keeps working")
@@ -517,7 +493,7 @@ func runSelfUpdate(cfg *Config, log *Logger) int {
 		outf("[!] %v\n", err)
 		return 1
 	}
-	outf("[*] updating launcher %s -> %s (%s/%s)\n", appVersion, latest, runtime.GOOS, runtime.GOARCH)
+	outf("[*] updating launcher %s -> %s (%s/%s) from %s\n", appVersion, latest, runtime.GOOS, runtime.GOARCH, release.Source)
 	outf("    binary: %s\n", target)
 
 	// 1. signed digest list
@@ -605,7 +581,8 @@ func runSelfUpdate(cfg *Config, log *Logger) int {
 	st.CheckedAt = st.InstalledAt
 	st.LatestVersion = latest
 	st.LatestTag = release.TagName
-	st.Repo = repo
+	st.Source = release.Source
+	st.Repo = describeSources(cfg)
 	st.LastError = ""
 	saveUpdateState(st)
 	outln("[i] rollback: `ccd rollback` restores the previous launcher")
@@ -717,8 +694,7 @@ func maybeBackgroundUpdateCheck(cfg *Config, log *Logger) {
 	if cfg == nil || !updateCheckEnabled(cfg) {
 		return
 	}
-	repo := launcherRepo(cfg)
-	if repo == "" {
+	if len(releaseSources(cfg)) == 0 {
 		return
 	}
 	noteAvailableUpdate(cfg)
@@ -731,10 +707,10 @@ func maybeBackgroundUpdateCheck(cfg *Config, log *Logger) {
 		}
 	}
 	go func() {
-		rel, err := checkLatestRelease(repo)
+		rel, _, err := checkLatestRelease(cfg)
 		if err != nil {
 			st.LastError = err.Error()
-			st.Repo = repo
+			st.Repo = describeSources(cfg)
 			saveUpdateState(st)
 			if log != nil {
 				log.logf("background update check failed: %v", err)
@@ -744,7 +720,8 @@ func maybeBackgroundUpdateCheck(cfg *Config, log *Logger) {
 		st.CheckedAt = nowFunc().UTC().Format(time.RFC3339)
 		st.LatestVersion = rel.version()
 		st.LatestTag = rel.TagName
-		st.Repo = repo
+		st.Source = rel.Source
+		st.Repo = describeSources(cfg)
 		st.LastError = ""
 		saveUpdateState(st)
 	}()
@@ -764,11 +741,14 @@ func cleanupUpdateLeftovers() {
 // `ccd -check`. Nothing here downloads, installs or starts a process.
 func printUpdateDiagnostics(cfg *Config, serverProtocol int) {
 	outln("[7] updates and compatibility")
-	repo := launcherRepo(cfg)
-	if repo == "" {
-		outln("    launcher repo   : not configured (online updates disabled)")
+	outf("    update sources  : %s\n", describeSources(cfg))
+	if gitee := giteeRepo(cfg); gitee != "" {
+		outf("    gitee repo      : %s\n", gitee)
+	}
+	if gh := launcherRepo(cfg); gh != "" {
+		outf("    github mirror   : %s\n", gh)
 	} else {
-		outf("    launcher repo   : %s\n", repo)
+		outln("    github mirror   : not configured")
 	}
 	enabled := "enabled"
 	if !updateCheckEnabled(cfg) {
@@ -777,7 +757,7 @@ func printUpdateDiagnostics(cfg *Config, serverProtocol int) {
 	outf("    auto check      : %s, at most every %dh (never blocks a start)\n", enabled, int(updateCheckInterval(cfg).Hours()))
 	st := loadUpdateState()
 	outf("    last check      : %s\n", orNone(st.CheckedAt))
-	outf("    latest known    : %s\n", orNone(st.LatestVersion))
+	outf("    latest known    : %s (%s)\n", orNone(st.LatestVersion), orNone(st.Source))
 	if st.InstalledVersion != "" {
 		outf("    last install    : %s (previous %s, %s)\n", st.InstalledVersion, orNone(st.PreviousVersion), orNone(st.InstalledAt))
 	}

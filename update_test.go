@@ -71,11 +71,13 @@ func sha256Hex(data []byte) string {
 type fakeReleaseServer struct {
 	srv        *httptest.Server
 	tag        string
+	gitee      bool
 	prerelease bool
 	draft      bool
 	files      map[string][]byte
 	truncate   map[string]bool
 	status     map[string]int
+	list       []ghRelease // when set, served verbatim by the Gitee list endpoint
 }
 
 func newFakeRelease(t *testing.T, tag string, files map[string][]byte) *fakeReleaseServer {
@@ -88,6 +90,23 @@ func newFakeRelease(t *testing.T, tag string, files map[string][]byte) *fakeRele
 	}
 	f.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case f.gitee && strings.HasSuffix(r.URL.Path, "/releases"):
+			if f.list != nil {
+				_ = json.NewEncoder(w).Encode(f.list)
+				return
+			}
+			var assets []ghAsset
+			for name, data := range f.files {
+				assets = append(assets, ghAsset{
+					Name:               name,
+					Size:               int64(len(data)),
+					BrowserDownloadURL: f.srv.URL + "/download/" + name,
+				})
+			}
+			// Gitee adds the tag archives as assets; they must be ignored.
+			assets = append(assets, ghAsset{Name: "v1.0.0.zip", BrowserDownloadURL: f.srv.URL + "/archive/refs/tags/v1.0.0.zip"})
+			list := []ghRelease{{TagName: f.tag, Assets: assets, Prerelease: f.prerelease, Draft: f.draft}}
+			_ = json.NewEncoder(w).Encode(list)
 		case strings.HasSuffix(r.URL.Path, "/releases/latest"):
 			var assets []ghAsset
 			for name, data := range f.files {
@@ -122,11 +141,36 @@ func newFakeRelease(t *testing.T, tag string, files map[string][]byte) *fakeRele
 	}))
 	t.Cleanup(f.srv.Close)
 	oldAPI, oldClient := githubAPIBase, updateHTTPClient
+	oldHost := downloadHostAllowedFunc
 	githubAPIBase = f.srv.URL
+	giteeAPIBase = f.srv.URL + "/api/v5"
 	updateHTTPClient = f.srv.Client()
+	downloadHostAllowedFunc = func(string) bool { return true }
 	t.Cleanup(func() {
 		githubAPIBase, updateHTTPClient = oldAPI, oldClient
+		downloadHostAllowedFunc = oldHost
 	})
+	return f
+}
+
+// assets returns the fake release's asset list for hand-built lists.
+func (f *fakeReleaseServer) assets() []ghAsset {
+	var assets []ghAsset
+	for name, data := range f.files {
+		assets = append(assets, ghAsset{
+			Name:               name,
+			Size:               int64(len(data)),
+			BrowserDownloadURL: f.srv.URL + "/download/" + name,
+		})
+	}
+	return assets
+}
+
+// newFakeGiteeRelease serves the Gitee list endpoint shape.
+func newFakeGiteeRelease(t *testing.T, tag string, files map[string][]byte) *fakeReleaseServer {
+	t.Helper()
+	f := newFakeRelease(t, tag, files)
+	f.gitee = true
 	return f
 }
 
@@ -179,6 +223,14 @@ func binaryNameForTests() string {
 func updateCfg() *Config {
 	cfg := defaultConfig()
 	cfg.LauncherRepo = "owner/repo"
+	cfg.GiteeRepo = "" // isolate GitHub-only tests from the real Gitee repo
+	return cfg
+}
+
+func updateCfgGitee() *Config {
+	cfg := defaultConfig()
+	cfg.GiteeRepo = "owner/repo"
+	cfg.LauncherRepo = ""
 	return cfg
 }
 
@@ -216,7 +268,7 @@ func TestCheckLatestReleaseReportsNewerAndUpToDate(t *testing.T) {
 	priv := newTestSigner(t)
 	files, _ := releaseFiles(priv, appVersion)
 	newFakeRelease(t, "v"+appVersion, files)
-	rel, err := checkLatestRelease("owner/repo")
+	rel, err := checkLatestGitHub("owner/repo")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -226,7 +278,7 @@ func TestCheckLatestReleaseReportsNewerAndUpToDate(t *testing.T) {
 
 	files2, _ := releaseFiles(priv, "9.9.9")
 	newFakeRelease(t, "v9.9.9", files2)
-	rel, err = checkLatestRelease("owner/repo")
+	rel, err = checkLatestGitHub("owner/repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,13 +292,13 @@ func TestCheckLatestReleaseRefusesPrereleaseAndBadTag(t *testing.T) {
 	files, _ := releaseFiles(priv, "1.7.0")
 	f := newFakeRelease(t, "v1.7.0", files)
 	f.prerelease = true
-	if _, err := checkLatestRelease("owner/repo"); err == nil || !strings.Contains(err.Error(), "prerelease") {
+	if _, err := checkLatestGitHub("owner/repo"); err == nil || !strings.Contains(err.Error(), "prerelease") {
 		t.Fatalf("a prerelease must be refused, got %v", err)
 	}
 
 	f2 := newFakeRelease(t, "main", files)
 	f2.prerelease = false
-	if _, err := checkLatestRelease("owner/repo"); err == nil {
+	if _, err := checkLatestGitHub("owner/repo"); err == nil {
 		t.Fatal("a non-version tag must be refused")
 	}
 }
@@ -261,7 +313,7 @@ func TestCheckLatestReleaseReportsRateLimitAndNetworkErrors(t *testing.T) {
 	githubAPIBase, updateHTTPClient = srv.URL, srv.Client()
 	t.Cleanup(func() { githubAPIBase, updateHTTPClient = oldAPI, oldClient })
 
-	_, err := checkLatestRelease("owner/repo")
+	_, err := checkLatestGitHub("owner/repo")
 	if err == nil || !isRateLimit(err) {
 		t.Fatalf("expected a rate-limit error, got %v", err)
 	}
@@ -660,7 +712,8 @@ func TestCredentialFilesAreUntouchedByASelfUpdate(t *testing.T) {
 	if code := runSelfUpdate(updateCfg(), nil); code != 0 {
 		t.Fatalf("update failed: %d", code)
 	}
-	for p := range files {
+	// The SSH key and the official client's saved login must be byte-identical.
+	for _, p := range []string{keyPath, ccdtCfg} {
 		data, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatalf("%s disappeared: %v", p, err)
@@ -668,10 +721,38 @@ func TestCredentialFilesAreUntouchedByASelfUpdate(t *testing.T) {
 		if sha256Hex(data) != before[p] {
 			t.Fatalf("%s was modified by the launcher update", p)
 		}
-		st, _ := os.Stat(p)
-		if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
-			t.Fatalf("%s mode changed to %v", p, st.Mode().Perm())
+	}
+	// The launcher config may gain a missing field (migration), but every
+	// existing value and every unknown field must survive.
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("config disappeared: %v", err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("config is not valid JSON after the update: %v", err)
+	}
+	for key, want := range map[string]string{
+		"ssh_mode":              `"ssh"`,
+		"ssh_host":              `"203.0.113.9"`,
+		"cert_sha256":           `"` + strings.Repeat("ab", 32) + `"`,
+		"expected_ccdt_version": `"0.3.25"`,
+		"future_field":          `{"keep":"me"}`,
+	} {
+		got := string(m[key])
+		if key == "future_field" {
+			var nested map[string]string
+			if json.Unmarshal(m[key], &nested) != nil || nested["keep"] != "me" {
+				t.Fatalf("unknown config field lost: %s", got)
+			}
+			continue
 		}
+		if got != want {
+			t.Fatalf("config field %s changed: %s != %s", key, got, want)
+		}
+	}
+	if st, _ := os.Stat(cfgPath); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Fatalf("config mode changed to %v", st.Mode().Perm())
 	}
 	_ = target
 }
@@ -862,6 +943,19 @@ func TestHelperSleepingProcess(t *testing.T) {
 
 // ---------- end to end with real binaries ----------
 
+func nextPatchVersion(t *testing.T, v string) string {
+	t.Helper()
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		t.Fatalf("unexpected version %q", v)
+	}
+	n := 0
+	if _, err := fmt.Sscanf(parts[2], "%d", &n); err != nil {
+		t.Fatalf("unexpected version %q", v)
+	}
+	return parts[0] + "." + parts[1] + "." + fmt.Sprint(n+1)
+}
+
 func buildLauncherForTest(t *testing.T, out, version string) {
 	t.Helper()
 	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-X main.appVersion="+version, "-o", out, ".")
@@ -882,16 +976,17 @@ func TestSelfUpdateEndToEndWithRealBinaries(t *testing.T) {
 	testHome(t)
 	dir := t.TempDir()
 	target := filepath.Join(dir, binaryNameForTests())
-	buildLauncherForTest(t, target, "1.6.0")
+	buildLauncherForTest(t, target, appVersion)
+	newVer := nextPatchVersion(t, appVersion)
 	newBin := filepath.Join(dir, "new"+filepath.Ext(binaryNameForTests()))
-	buildLauncherForTest(t, newBin, "1.6.1")
+	buildLauncherForTest(t, newBin, newVer)
 
 	oldExec := executableFunc
 	executableFunc = func() (string, error) { return target, nil }
 	t.Cleanup(func() { executableFunc = oldExec })
 
 	priv := newTestSigner(t)
-	name, err := assetNameFor(runtime.GOOS, runtime.GOARCH, "1.6.1")
+	name, err := assetNameFor(runtime.GOOS, runtime.GOARCH, newVer)
 	if err != nil {
 		t.Skip("platform without a self-update artifact")
 	}
@@ -900,7 +995,7 @@ func TestSelfUpdateEndToEndWithRealBinaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	sums := renderSHA256SUMS([]signedDigest{{Name: name, SHA256: sha256Hex(data)}})
-	newFakeRelease(t, "v1.6.1", map[string][]byte{
+	newFakeRelease(t, "v"+newVer, map[string][]byte{
 		name:                 data,
 		"SHA256SUMS":         sums,
 		"SHA256SUMS.ed25519": signBytes(priv, sums),
@@ -913,12 +1008,12 @@ func TestSelfUpdateEndToEndWithRealBinaries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the installed binary does not run: %v", err)
 	}
-	if got != "1.6.1" {
-		t.Fatalf("installed binary reports %s", got)
+	if got != newVer {
+		t.Fatalf("installed binary reports %s, want %s", got, newVer)
 	}
 	prev, err := launcherVersionOf(target + ".prev")
-	if err != nil || prev != "1.6.0" {
-		t.Fatalf("rollback copy reports %q err=%v", prev, err)
+	if err != nil || prev != appVersion {
+		t.Fatalf("rollback copy reports %q err=%v, want %s", prev, err, appVersion)
 	}
 }
 

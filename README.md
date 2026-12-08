@@ -67,9 +67,17 @@ would point the official client at a server this launcher did not verify.
 
 ## Update trust model
 
-* The update source is a **published, non-prerelease GitHub Release** of the
-  configured `launcher_repo`. Branch files, drafts and prereleases are never
-  used.
+* **Gitee is the preferred source** (`gitee_repo`, default
+  `yzcjwds/ccd-launcher`); a GitHub mirror (`launcher_repo`) is a fallback once
+  configured. `update_source` picks which one is tried first.
+* The two platforms publish the same signed artifacts, and both are read
+  through their own API: Gitee's release list is filtered by version (its
+  `/latest` can point at a prerelease) and its generated tag archives are never
+  treated as artifacts.
+* Only a **published, non-prerelease release** is used. Branch files, drafts and
+  prereleases are never used.
+* When both sources answer, the newer version wins; an older mirror never causes
+  a downgrade.
 * Each release publishes `SHA256SUMS`, `SHA256SUMS.ed25519`, `compat.json` and
   `compat.json.ed25519`. The launcher verifies the detached **Ed25519**
   signature with the public key compiled into it, and only then trusts the
@@ -124,10 +132,16 @@ python packaging/release.py build --version 1.6.0
 python packaging/release.py verify --dir release-1.6.0
 ```
 
-Tag `v1.6.0` and push: `.github/workflows/release.yml` runs the tests, imports
+Tag `v1.6.1` and push: `.github/workflows/release.yml` runs the tests, imports
 the signing key from the `CCD_RELEASE_KEY` secret, builds, signs, verifies and
 publishes the release. The workflow fails rather than publishing anything
 unsigned.
+
+For Gitee, `packaging/gitee_release.py publish --version 1.6.1` creates the
+release, uploads every asset, then downloads each one again and compares its
+SHA256 with the locally signed file. The token is read from
+`../secrets/gitee-token.txt`, `GITEE_TOKEN` or the git credential helper and is
+never printed.
 
 ## Repository layout
 
@@ -135,11 +149,11 @@ unsigned.
 |---|---|
 | `main.go`, `args.go` | CLI, configuration, onboarding, diagnostics |
 | `tunnel_*.go`, `platform*.go`, `proc_inspect.go` | tunnel lifecycle, ownership proof, probing |
-| `update.go`, `update_replace*.go`, `signing.go` | launcher self-update, signatures, atomic replacement |
+| `update.go`, `release_source.go`, `update_replace*.go`, `signing.go` | launcher self-update, Gitee/GitHub sources, signatures, atomic replacement |
 | `compat.go` | official client compatibility manifest and `update --client` |
 | `config.go` | atomic config writes that preserve unknown fields |
 | `deploy.go` | build-time deployment defaults (empty in public builds) |
-| `packaging/` | release tooling, offline package builder, install/verify scripts |
+| `packaging/` | release tooling (`release.py`, `gitee_release.py`, first-upgrade template), offline package builder, install/verify scripts |
 | `cmd/ccdgui/`, `cmd/ccdadmin/` | Windows GUI wrapper, device authorization manager |
 | `.github/workflows/release.yml` | test → build → sign → publish |
 

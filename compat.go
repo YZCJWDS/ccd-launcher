@@ -262,58 +262,43 @@ func loadCompat() (*compatManifest, string) {
 }
 
 // refreshCompat downloads and verifies compat.json from the newest launcher
-// release. Failures never remove a working manifest.
+// release, on whichever source answered. The manifest is signed with the same
+// Ed25519 key as SHA256SUMS, so the mirror cannot alter it. Failures never
+// remove a working manifest.
 func refreshCompat(cfg *Config) (*compatManifest, string, error) {
-	repo := launcherRepo(cfg)
-	if repo == "" || !launcherRepoRe.MatchString(repo) {
-		return nil, "", errors.New("launcher_repo is not configured, so the compatibility manifest cannot be refreshed")
-	}
-	base := compatBaseURLFunc(repo)
-	dir, err := ensureStateDir()
+	rel, warnings, err := checkLatestRelease(cfg)
 	if err != nil {
 		return nil, "", err
 	}
-	tmpDir, err := os.MkdirTemp(dir, ".compat-")
+	note := strings.Join(warnings, "; ")
+	data, err := fetchReleaseBytes(rel, compatCacheName, 1<<20)
 	if err != nil {
-		return nil, "", err
+		return nil, note, err
 	}
-	defer os.RemoveAll(tmpDir)
-	manPath := filepath.Join(tmpDir, compatCacheName)
-	sigPath := filepath.Join(tmpDir, compatCacheSigName)
-	if _, _, err := downloadToFile(base+compatCacheName, manPath, 1<<20); err != nil {
-		return nil, "", err
-	}
-	if _, _, err := downloadToFile(base+compatCacheSigName, sigPath, 1<<16); err != nil {
-		return nil, "", err
-	}
-	data, err := os.ReadFile(manPath)
+	sig, err := fetchReleaseBytes(rel, compatCacheSigName, 1<<16)
 	if err != nil {
-		return nil, "", err
-	}
-	sig, err := os.ReadFile(sigPath)
-	if err != nil {
-		return nil, "", err
+		return nil, note, err
 	}
 	if err := verifyDetached(data, sig); err != nil {
-		return nil, "", err
+		return nil, note, err
 	}
 	var m compatManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, "", fmt.Errorf("the downloaded compatibility manifest is unreadable: %w", err)
+		return nil, note, fmt.Errorf("the downloaded compatibility manifest is unreadable: %w", err)
 	}
 	if err := validateCompat(&m); err != nil {
-		return nil, "", err
+		return nil, note, err
 	}
 	if old, _ := loadCompat(); old != nil && m.ManifestVersion < old.ManifestVersion {
-		return nil, "", fmt.Errorf("the downloaded compatibility manifest (v%d) is older than the one in force (v%d) — refusing a rollback of the manifest", m.ManifestVersion, old.ManifestVersion)
+		return nil, note, fmt.Errorf("the downloaded compatibility manifest (v%d) is older than the one in force (v%d) — refusing a rollback of the manifest", m.ManifestVersion, old.ManifestVersion)
 	}
 	if err := writeFileAtomic(compatCachePath(), data, 0o600); err != nil {
-		return nil, "", err
+		return nil, note, err
 	}
 	if err := writeFileAtomic(statePath(compatCacheSigName), sig, 0o600); err != nil {
-		return nil, "", err
+		return nil, note, err
 	}
-	return &m, "", nil
+	return &m, note, nil
 }
 
 // selectClientForProtocol picks the official client for the protocol the
@@ -439,9 +424,6 @@ var (
 	refreshCompatFunc          = refreshCompat
 	// Release locations, overridable by tests. Both are derived from the
 	// validated owner/repo and tag, never taken from the network.
-	compatBaseURLFunc = func(repo string) string {
-		return "https://github.com/" + repo + "/releases/latest/download/"
-	}
 	officialDownloadBaseFunc = func(repo, tag string) string {
 		return "https://github.com/" + repo + "/releases/download/" + tag + "/"
 	}

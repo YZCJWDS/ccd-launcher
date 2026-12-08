@@ -57,7 +57,7 @@ const (
 // appVersion is a variable (not a constant) so a test or a release build can
 // stamp it with -ldflags "-X main.appVersion=x.y.z"; the packaging script reads
 // the value from this declaration.
-var appVersion = "1.6.0"
+var appVersion = "1.6.1"
 
 type Config struct {
 	SSHMode         string `json:"ssh_mode"` // "ssh" | "direct"
@@ -76,15 +76,19 @@ type Config struct {
 
 	// Launcher self-update. The repository and the Ed25519 public key are
 	// public data; the interval and the on/off switch are user preferences.
+	// launcher_repo is the GitHub mirror (empty = GitHub not used). Gitee is
+	// the preferred source and has its own repository field.
 	LauncherRepo     string `json:"launcher_repo"`
+	GiteeRepo        string `json:"gitee_repo"`
+	UpdateSource     string `json:"update_source,omitempty"`      // "gitee" (default) | "github"
 	UpdateCheck      *bool  `json:"update_check,omitempty"`       // nil = enabled
 	UpdateCheckHours int    `json:"update_check_hours,omitempty"` // 0 = 24h
 
 	// Optional tuning; all default to the previous hard-coded behavior.
-	SSHServerAliveInterval int  `json:"ssh_server_alive_interval,omitempty"` // default 30
+	SSHServerAliveInterval int  `json:"ssh_server_alive_interval,omitempty"`  // default 30
 	SSHServerAliveCountMax int  `json:"ssh_server_alive_count_max,omitempty"` // default 3
-	TerminalGraceSeconds   int  `json:"terminal_grace_seconds,omitempty"`    // server keeps a detached terminal this long (official default 300)
-	ReconnectDisabled      bool `json:"reconnect_disabled,omitempty"`       // opt out of automatic SSH tunnel rebuild
+	TerminalGraceSeconds   int  `json:"terminal_grace_seconds,omitempty"`     // server keeps a detached terminal this long (official default 300)
+	ReconnectDisabled      bool `json:"reconnect_disabled,omitempty"`         // opt out of automatic SSH tunnel rebuild
 }
 
 func (c *Config) keepaliveInterval() int {
@@ -135,6 +139,7 @@ func defaultConfig() *Config {
 		ReleaseRepo:     defaultRepo,
 		ReleaseVersion:  defaultVer,
 		LauncherRepo:    deployLauncherRepo,
+		GiteeRepo:       defaultGiteeRepo,
 	}
 }
 
@@ -397,6 +402,9 @@ func saveConfig(cfg *Config) error {
 	}
 	if cfg.LauncherRepo == "" {
 		cfg.LauncherRepo = launcherRepoDefault()
+	}
+	if cfg.GiteeRepo == "" {
+		cfg.GiteeRepo = defaultGiteeRepo
 	}
 	if cfg.ReleaseVersion == "" {
 		cfg.ReleaseVersion = defaultVer
@@ -881,7 +889,6 @@ func findSSH() (string, error) {
 	}
 	return exec.LookPath("ssh")
 }
-
 
 // ---------- single instance (one dev session per device) ----------
 

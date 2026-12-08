@@ -33,7 +33,8 @@ var knownConfigKeys = []string{
 	"ssh_mode", "ssh_host", "ssh_port", "ssh_user", "ssh_key",
 	"server_port", "local_bind_port", "server_url", "cert_sha256",
 	"expected_ccdt_version", "release_repo", "release_version", "setup_state",
-	"launcher_repo", "update_check", "update_check_hours",
+	"launcher_repo", "gitee_repo", "update_source",
+	"update_check", "update_check_hours",
 	"ssh_server_alive_interval", "ssh_server_alive_count_max",
 	"terminal_grace_seconds", "reconnect_disabled",
 }
@@ -112,39 +113,80 @@ func backupConfig() {
 	_ = writeFileAtomic(configBackupPath(), cur, 0o600)
 }
 
-// migrateConfig adds the fields v1.6.0 introduced to an existing config
-// without touching anything else. It is safe to call on every update command:
-// it only writes when a field is actually missing, and a field that exists but
-// is empty is left exactly as the user wrote it.
+// migrateConfig adds the fields this version introduced to an existing config.
+// It works on the FILE, not on the in-memory struct: only missing keys are
+// added, so a value the caller happens to hold in memory can never overwrite
+// the user's file. Unknown fields, formatting-independent values and the
+// permission bits all survive.
 func migrateConfig(cfg *Config) error {
 	if cfg == nil {
 		return nil
 	}
-	changed := false
-	if _, err := os.Stat(configPath()); err != nil {
+	data, err := os.ReadFile(configPath())
+	if err != nil {
 		return nil // nothing on disk yet; the normal save path handles it
 	}
-	if cfg.LauncherRepo == "" && !configFieldPresent("launcher_repo") {
-		cfg.LauncherRepo = launcherRepoDefault()
-		changed = true
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil // unreadable config is reported by loadConfig, never rewritten here
 	}
-	if cfg.ReleaseRepo == "" {
-		cfg.ReleaseRepo = defaultRepo
-		changed = true
+	add := func(key, value string) {
+		if _, ok := m[key]; ok {
+			return
+		}
+		m[key] = json.RawMessage(value)
+		switch key {
+		case "gitee_repo":
+			if cfg.GiteeRepo == "" {
+				cfg.GiteeRepo = defaultGiteeRepo
+			}
+		case "update_source":
+			if cfg.UpdateSource == "" {
+				cfg.UpdateSource = "gitee"
+			}
+		case "launcher_repo":
+			if cfg.LauncherRepo == "" {
+				cfg.LauncherRepo = launcherRepoDefault()
+			}
+		case "release_repo":
+			if cfg.ReleaseRepo == "" {
+				cfg.ReleaseRepo = defaultRepo
+			}
+		case "release_version":
+			if cfg.ReleaseVersion == "" {
+				cfg.ReleaseVersion = cfg.ExpectedCcdtVer
+			}
+		case "expected_ccdt_version":
+			if cfg.ExpectedCcdtVer == "" {
+				cfg.ExpectedCcdtVer = defaultVer
+			}
+		}
+	}
+	before := len(m)
+	add("gitee_repo", jsonQuote(defaultGiteeRepo))
+	add("update_source", `"gitee"`)
+	add("launcher_repo", jsonQuote(launcherRepoDefault()))
+	add("release_repo", jsonQuote(defaultRepo))
+	if cfg.ExpectedCcdtVer == "" {
+		add("expected_ccdt_version", jsonQuote(defaultVer))
 	}
 	if cfg.ReleaseVersion == "" {
-		cfg.ReleaseVersion = cfg.ExpectedCcdtVer
-		changed = true
+		add("release_version", jsonQuote(cfg.ExpectedCcdtVer))
 	}
-	if cfg.ExpectedCcdtVer == "" {
-		cfg.ExpectedCcdtVer = defaultVer
-		changed = true
-	}
-	if !changed {
+	if len(m) == before {
 		return nil
 	}
 	backupConfig()
-	return saveConfig(cfg)
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(configPath(), append(out, '\n'), 0o600)
+}
+
+func jsonQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 // readConfigFile returns the raw file for diagnostics (never printed).
