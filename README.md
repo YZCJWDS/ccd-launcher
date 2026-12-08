@@ -1,5 +1,7 @@
 # CCD launcher
 
+**[简体中文](README.zh-CN.md) | English**
+
 A thin, cross-platform starter for the **official** CC Desk Tunnel terminal
 client (`ccdt`). It does not modify, repackage or re-implement any official
 component.
@@ -13,8 +15,8 @@ The launcher owns exactly three things:
    that the endpoint the client would use is the loopback forward this launcher
    verified.
 3. **Version management**: a signed self-update for the launcher, and a signed
-   compatibility manifest that selects the official client version matching the
-   protocol the server actually reports.
+   compatibility manifest that selects the official client version matching
+   the protocol the server actually reports.
 
 It never reads, stores or transmits a service token, an SSH private key or a
 Claude OAuth credential. It never sends a model request. It never upgrades the
@@ -83,8 +85,8 @@ would point the official client at a server this launcher did not verify.
   signature with the public key compiled into it, and only then trusts the
   digests. A digest fetched from the same server as the binary is not proof of
   authorship.
-* The private signing key never enters this repository, a release artifact or a
-  client. Losing it means a new key and a new launcher build.
+* The private signing key never enters this repository, a release artifact or
+  a client. Losing it means a new key and a new launcher build.
 * Installation is atomic: the new binary is staged next to the target, the old
   one is kept as `<binary>.prev`, and the new one must run and report the
   expected version. A failed health check restores the previous binary.
