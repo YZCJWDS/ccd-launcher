@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CC Desk Tunnel (v0.3.25) 跨平台客户端安装、接入、更新与卸载指南</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --text: #1b2430;
+      --muted: #5a6778;
+      --border: #dfe6ef;
+      --accent: #0f62fe;
+      --accent-soft: #eef4ff;
+      --ok-bg: #ecfdf3;
+      --ok-bd: #abefc6;
+      --ok-fg: #067647;
+      --warn-bg: #fffaeb;
+      --warn-bd: #fedf89;
+      --warn-fg: #b54708;
+      --code-bg: #0f172a;
+      --code-fg: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    header {
+      background: linear-gradient(135deg, #101828 0%, #1d2939 100%);
+      color: #fff;
+      padding: 36px 20px 30px;
+      border-bottom: 4px solid var(--accent);
+    }
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+    header h1 {
+      margin: 0 0 8px;
+      font-size: 1.75rem;
+      font-weight: 700;
+    }
+    header p {
+      margin: 0;
+      color: #cbd5e1;
+      font-size: 0.98rem;
+    }
+    .badges {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      font-size: 0.82rem;
+      color: #f8fafc;
+    }
+    nav.toc {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 18px;
+      margin: 22px 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+    nav.toc a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.94rem;
+    }
+    nav.toc a:hover { text-decoration: underline; }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px 24px;
+      margin-bottom: 20px;
+      box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+    }
+    h2 {
+      margin: 0 0 14px;
+      font-size: 1.3rem;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      color: #0f172a;
+    }
+    h3 {
+      margin: 18px 0 8px;
+      font-size: 1.05rem;
+      color: #1e293b;
+    }
+    p, li { color: var(--text); font-size: 0.96rem; }
+    ul, ol { padding-left: 22px; }
+    li + li { margin-top: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      background: #f1f5f9;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 0.9em;
+      color: #0f172a;
+    }
+    pre {
+      background: var(--code-bg);
+      color: var(--code-fg);
+      padding: 14px 16px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.88rem;
+      line-height: 1.5;
+      margin: 10px 0 14px;
+    }
+    pre code {
+      background: transparent;
+      color: inherit;
+      padding: 0;
+    }
+    .box {
+      border-radius: 8px;
+      padding: 12px 15px;
+      margin: 12px 0;
+      font-size: 0.94rem;
+    }
+    .box-info {
+      background: var(--accent-soft);
+      border: 1px solid #bfd7ff;
+      color: #133c8b;
+    }
+    .box-ok {
+      background: var(--ok-bg);
+      border: 1px solid var(--ok-bd);
+      color: var(--ok-fg);
+    }
+    .box-warn {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-bd);
+      color: var(--warn-fg);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 14px;
+      font-size: 0.92rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 11px;
+      border: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: #f8fafc;
+      font-weight: 600;
+      color: #0f172a;
+    }
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+      padding: 18px 0 36px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <h1>CC Desk Tunnel 跨平台客户端安装、接入、更新与卸载指南</h1>
+      <p>面向新设备的离线可迁移客户端套装（官方客户端 v0.3.25 固定版本 + CCD 自动隧道启动器 v1.6.0）</p>
+      <div class="badges">
+        <span class="badge">服务端与协议版本：v0.3.25 (Protocol 32)</span>
+        <span class="badge">支持平台：Windows x64 / Ubuntu x64 / Ubuntu ARM64 (CLI)</span>
+        <span class="badge">零预置凭据 · 按设备独立生成 SSH 密钥</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <nav class="toc">
+      <a href="#sec-packages">1. 安装包说明与安全原则</a>
+      <a href="#sec-install">2. 离线安装步骤</a>
+      <a href="#sec-onboard">3. 新设备首次接入（独立密钥 + CCD-Admin 授权）</a>
+      <a href="#sec-daily">4. 日常使用（CLI 与 GUI 共享隧道）</a>
+      <a href="#sec-update">5. 版本对齐与安全更新</a>
+      <a href="#sec-uninstall">6. 非破坏性安全卸载</a>
+    </nav>
+
+    <section id="sec-packages">
+      <h2>1. 安装包说明与安全原则</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>安装包文件名</th>
+            <th>适用平台</th>
+            <th>包含组件（均附 SHA256SUMS 校验）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>CCD-Client-1.6.0-windows-x64.zip</code></td>
+            <td>Windows 10/11 (x64)</td>
+            <td><code>CCD.exe</code>（CLI 启动器）、<code>CCD-GUI.exe</code>（GUI 启动器）、官方 <code>ccdt-0.3.25-windows-x64.zip</code>、官方 <code>CC-Desk-Tunnel-Setup-0.3.25-x64.exe</code>、独立 <code>ccd.ico</code> 图标与安装/卸载脚本</td>
+          </tr>
+          <tr>
+            <td><code>ccd-client-1.6.0-ubuntu-amd64.tar.gz</code></td>
+            <td>Ubuntu Desktop / Server (x64)</td>
+            <td><code>ccd</code>（Linux x64 启动器）、官方 <code>ccdt-0.3.25-linux-x64.tar.gz</code>、官方 <code>CC-Desk-Tunnel-0.3.25-linux-amd64.deb</code>、图标与桌面快捷方式生成脚本、安装/卸载脚本</td>
+          </tr>
+          <tr>
+            <td><code>ccd-client-1.6.0-ubuntu-arm64-cli.tar.gz</code></td>
+            <td>Ubuntu (ARM64 / aarch64，CLI)</td>
+            <td><code>ccd</code>（Linux ARM64 启动器）、官方 <code>ccdt-0.3.25-linux-arm64.tar.gz</code>、CLI 桌面快捷方式（如存在桌面目录）与安装/卸载脚本</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="box box-ok">
+        <strong>安全与干净迁移保障：</strong>
+        <ul>
+          <li>安装包中<strong>绝对不包含</strong>任何服务 Token、SSH 私钥、Claude OAuth 凭据或原设备标识信息，仅预置服务器公开连接元数据（服务器 IP、控制端口 <code>8787</code>、服务端 TLS 证书指纹与服务器 SSH 主机公钥）。</li>
+          <li>不新增任何开机自启或常驻后台服务（<code>systemd</code> / Windows 服务 / 计划任务）：SSH 隧道仅在启动 CLI 或 GUI 时按需建立，并在最后一个会话退出后自动清理。</li>
+          <li>安装与卸载均<strong>不会修改或删除</strong>用户已有的 <code>~/.ssh/config</code>、原有 SSH 密钥、无关 <code>known_hosts</code> 记录或其他已安装软件。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="sec-install">
+      <h2>2. 离线安装步骤</h2>
+
+      <h3>2.1 Windows x64（CLI + GUI 离线安装）</h3>
+      <ol>
+        <li>将 <code>CCD-Client-1.6.0-windows-x64.zip</code> 解压到任意临时目录（例如桌面或下载目录）。</li>
+        <li>双击运行解压目录中的 <code>install.cmd</code>（或在 PowerShell 中执行）：
+          <pre><code>powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
+        </li>
+        <li>安装器会自动完成以下动作（全程校验 <code>SHA256SUMS</code>）：
+          <ul>
+            <li>将 <code>CCD.exe</code>、<code>CCD-GUI.exe</code>、<code>ccd.ico</code>、离线官方包及卸载脚本安装到 <code>%LOCALAPPDATA%\Programs\CCD-Client</code>，并把该目录加入当前用户 <code>PATH</code>。</li>
+            <li>离线解压并安装官方 <code>ccdt 0.3.25</code> 到 <code>%LOCALAPPDATA%\Programs\ccdt</code>（仅当本机已安装的官方 ccdt 版本低于随包版本时才会执行）。</li>
+            <li>以静默模式离线安装官方 GUI <code>CC-Desk-Tunnel-Setup-0.3.25-x64.exe</code>（如仅需 CLI，可加参数 <code>-SkipGUI</code>）。</li>
+            <li>在桌面和「开始菜单」自动创建 <strong>Claude Code 远程开发</strong>（CLI）与 <strong>Claude Code 远程开发 GUI</strong>（GUI）快捷方式，直接使用可执行文件内嵌的多分辨率 <code>.ico</code> 图标并刷新系统图标缓存，避免出现空白、通用或 IE 快捷方式图标问题。</li>
+          </ul>
+        </li>
+      </ol>
+      <div class="box box-ok">
+        <strong>安装器不会降级或替换官方客户端（v1.5.2 起，v1.6.0 保持）：</strong> 若本机已安装的官方 <code>ccdt</code> 版本不低于随包版本，或已安装官方桌面端 <code>CC Desk Tunnel</code>，安装器会保持现状并如实提示，<strong>不降级、不覆盖、不静默重装</strong>；需要更换官方版本时请自行手动安装。安装过程不改动 <code>%USERPROFILE%\.ccd</code>、<code>%USERPROFILE%\.ssh</code> 与官方 <code>%APPDATA%\ccdt</code> 登录状态。
+      </div>
+
+      <h3>2.2 Ubuntu x64（CLI + GUI 离线安装）</h3>
+      <ol>
+        <li>解压并校验完整性：
+          <pre><code>tar -xzf ccd-client-1.6.0-ubuntu-amd64.tar.gz
+cd ccd-client-1.5.2-ubuntu-amd64
+sha256sum -c SHA256SUMS</code></pre>
+        </li>
+        <li>执行安装脚本（安装官方 <code>.deb</code> 桌面客户端需要 <code>sudo</code>；若纯终端环境无需 GUI，可跳过 sudo 并使用 <code>--cli-only</code>）：
+          <pre><code># 安装 CLI + GUI（推荐桌面用户）
+sudo ./install.sh
+
+# 仅安装 CLI（无需 root 权限）
+./install.sh --cli-only</code></pre>
+        </li>
+        <li>安装效果：
+          <ul>
+            <li>以当前普通用户身份安装 <code>~/.local/bin/ccd</code> 与官方 <code>ccdt 0.3.25</code>（<code>~/.local/share/ccdt</code>；仅当本机已安装的官方 ccdt 版本低于随包版本时才会执行）。</li>
+            <li>通过 <code>dpkg -i</code> 离线安装官方 <code>CC-Desk-Tunnel-0.3.25-linux-amd64.deb</code> 到 <code>/opt/CC Desk Tunnel/cc-desk-tunnel</code>（本机已安装官方桌面端时保持不变）。</li>
+            <li>在 <code>~/.local/share/applications/</code>（及存在时的 <code>~/Desktop/</code>）创建带官方图标的 <code>ccd-cli.desktop</code> 与 <code>ccd-gui.desktop</code> 快捷方式。</li>
+          </ul>
+        </li>
+      </ol>
+      <div class="box box-warn">
+        <strong>纯离线 Ubuntu 桌面依赖提示：</strong> 官方 <code>.deb</code> 依赖 <code>libgtk-3-0</code>、<code>libnotify4</code>、<code>libnss3</code>、<code>libxss1</code>、<code>libxtst6</code>、<code>xdg-utils</code>、<code>libatspi2.0-0</code>、<code>libsecret-1-0</code>、<code>openssh-client</code>。若系统此前未安装这些系统库且处于完全断网环境，<code>dpkg -i</code> 会列出缺失的系统包名，需提前通过系统镜像源或内网 apt 源补齐，然后执行 <code>sudo apt-get install -f -y</code>（或重新运行 <code>sudo ./install.sh</code>）。
+      </div>
+
+      <h3>2.3 Ubuntu ARM64（CLI 安装包）</h3>
+      <pre><code>tar -xzf ccd-client-1.6.0-ubuntu-arm64-cli.tar.gz
+cd ccd-client-1.5.2-ubuntu-arm64-cli
+sha256sum -c SHA256SUMS
+./install.sh</code></pre>
+      <p>脚本会自动将 <code>ccd</code> 与官方 <code>ccdt 0.3.25</code>（ARM64 版）安装到当前用户的 <code>~/.local/bin/</code> 与 <code>~/.local/share/ccdt/</code>，不修改系统 SSH 配置，无需 root 权限。</p>
+    </section>
+
+    <section id="sec-onboard">
+      <h2>3. 新设备首次接入（独立密钥 + CCD-Admin 授权）</h2>
+      <p>每台新设备首次接入必须独立生成本机 SSH 密钥并完成一次性授权。若首次误点了 GUI 快捷方式，启动器会提示先运行命令行向导并引导打开 CLI。</p>
+      <ol>
+        <li><strong>启动首次初始化向导：</strong>
+          <ul>
+            <li>Windows：双击桌面快捷方式 <strong>「Claude Code 远程开发」</strong>（或终端运行 <code>CCD.exe</code>）。</li>
+            <li>Ubuntu：在终端执行 <code>ccd</code>（或点击桌面/应用菜单的 <strong>「Claude Code 远程开发」</strong>）。</li>
+          </ul>
+        </li>
+        <li><strong>确认公开参数与离线 <code>ccdt</code>（向导第 1–2 步）：</strong>
+          <br />直接按回车确认默认隧道账户 <code>ccd-tunnel</code> 与本机密钥路径 <code>~/.ssh/ccd_tunnel_ed25519</code>；启动器会自动确认已离线安装的 <code>ccdt 0.3.25</code>。</li>
+        <li><strong>自动生成本机独立 SSH 密钥（向导第 3 步）：</strong>
+          <br />输入便于识别的设备名称（如 <code>office-win11</code> 或 <code>ubuntu-workstation</code>），启动器调用系统原生 <code>ssh-keygen -t ed25519</code> 在本机生成独立私钥与 <code>.pub</code> 公钥（提示设置密钥口令时可直接回车留空），并在屏幕打印该设备的公钥与受限授权行。</li>
+        <li><strong>通过现有 <code>CCD-Admin.exe</code> 完成授权：</strong>
+          <br />在管理员电脑打开现有的 <code>CCD-Admin.exe</code>：
+          <pre><code>1) 选择菜单：2) 添加设备授权
+2) 粘贴新设备屏幕上显示的公钥（ssh-ed25519 AAAA...）
+3) 输入设备备注名称，确认写入受限授权行</code></pre>
+          <div class="box box-info">
+            授权行自动附带最小权限限制：<code>restrict,port-forwarding,permitopen="127.0.0.1:8787",command="/bin/false"</code>，仅允许转发控制端口，无服务器 shell 或 SFTP 权限。若中途暂停向导去执行授权，之后再次运行 <code>CCD.exe</code> / <code>ccd</code> 会自动从第 3 步断点继续，无需重新生成密钥。
+          </div>
+        </li>
+        <li><strong>验证隧道并完成官方 <code>ccdt login</code>（向导第 4–5 步）：</strong>
+          <br />在向导中输入 <code>y</code> 确认已在 <code>CCD-Admin.exe</code> 完成授权，启动器会自动建立受限 SSH 隧道并校验服务端 TLS 指纹，随后运行官方 <code>ccdt login --token-stdin</code>。请粘贴你的<strong>服务端凭据（Service Token）</strong>完成登录，接着输入工作项目目录即可进入远程开发。</li>
+      </ol>
+    </section>
+
+    <section id="sec-daily">
+      <h2>4. 日常使用（CLI 与 GUI 共享隧道）</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>使用方式</th>
+            <th>Windows 启动方法</th>
+            <th>Ubuntu 启动方法</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>CLI 远程开发（主终端）</strong></td>
+            <td>双击桌面「Claude Code 远程开发」或运行 <code>CCD.exe -p E:\项目目录</code></td>
+            <td>应用菜单点击「Claude Code 远程开发」或在项目目录执行 <code>ccd</code></td>
+          </tr>
+          <tr>
+            <td><strong>官方 GUI 客户端（带自动隧道）</strong></td>
+            <td>双击桌面「Claude Code 远程开发 GUI」或运行 <code>CCD-GUI.exe</code></td>
+            <td>应用菜单点击「Claude Code 远程开发 GUI」或执行 <code>ccd -gui</code></td>
+          </tr>
+          <tr>
+            <td><strong>仅检查环境 / 仅验隧道</strong></td>
+            <td><code>CCD.exe -check</code> / <code>CCD.exe -v</code></td>
+            <td><code>ccd -check</code> / <code>ccd -v</code></td>
+          </tr>
+          <tr>
+            <td><strong>重新绑定账号或密钥</strong></td>
+            <td><code>CCD.exe -login</code> / <code>CCD.exe -ssh-auth</code></td>
+            <td><code>ccd -login</code> / <code>ccd -ssh-auth</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>共享租约与退出清理机制（Windows 与 Ubuntu 统一）</h3>
+      <ul>
+        <li>启动器使用按本地转发端口划分的会话租约文件（<code>~/.ccd/tunnel-8787.json</code> 与 <code>~/.ccd/tunnel-8787.lock</code>）。</li>
+        <li>无论先启动 CLI 还是 GUI，第 1 个启动的实例会自动拉起加密受限 SSH 隧道；第 2 个实例检测到健康隧道且 TLS 指纹匹配服务端后，会复用同一条隧道并登记自身 PID。</li>
+        <li>关闭其中任意一个窗口时，只要仍有另一个 CLI 或 GUI 持有租约，SSH 隧道将继续保持可用；<strong>仅当最后一个会话关闭时</strong>，启动器才会终止该 SSH 隧道进程，无后台残留。</li>
+        <li>若本机此前已有你手动启动的外部健康隧道（无租约记录），启动器只做复用，退出时绝不结束外部进程；若 <code>127.0.0.1:8787</code> 被其他无关程序占用（TLS 指纹不匹配），启动器会直接报错并退出，绝不误杀其他进程。</li>
+        <li><strong>重要提醒：</strong> 请通过「Claude Code 远程开发 GUI」快捷方式或 <code>ccd -gui</code> 启动桌面端；直接运行系统自带的「CC Desk Tunnel」原始入口不会自动拉起 SSH 隧道。</li>
+      </ul>
+    </section>
+
+    <section id="sec-update">
+      <h2>5. 版本对齐与安全更新</h2>
+      <div class="box box-warn">
+        <strong>固定版本策略：</strong> 客户端（<code>ccdt</code> 与桌面 GUI）必须与服务端保持相同的发布版本（当前固定 <code>v0.3.25</code>，Protocol 32；服务端实际运行版本已于 2026-12-08 只读核实）。版本或协议不匹配时，启动器会明确拒绝连接，而不是静默忽略。
+      </div>
+      <ul>
+        <li><strong>安装器与启动器都不降级：</strong> <code>install.cmd</code> / <code>install.sh</code> 在本机已安装的官方 <code>ccdt</code> 不低于随包版本时保持现状；<code>CCD.exe -install-ccdt</code> / <code>ccd -install-ccdt</code> 若发现本机官方客户端比固定版本更新，会直接拒绝并提示改用 <code>-setup</code> 重新固定版本，<strong>绝不把已安装的官方客户端降级或替换</strong>。</li>
+        <li><strong>同版本覆盖修复：</strong> 若需修复官方 <code>ccdt</code>（离线重建），可直接使用安装目录保留的离线包执行 <code>CCD.exe -install-ccdt</code>（Windows）或 <code>ccd -install-ccdt</code>（Ubuntu），程序会先校验 <code>SHA256</code> 后再重新解压部署，无需联网，也不影响 <code>~/.ccd/config.json</code> 和 SSH 密钥。</li>
+        <li><strong>随服务端同步升级：</strong> 当将来服务端整体升级后，先在新版本客户端安装包下重新运行 <code>install.cmd</code> / <code>install.sh</code>（或更新 <code>~/.ccd/config.json</code> 中的 <code>expected_ccdt_version</code> 与 <code>release_version</code> 后运行 <code>-install-ccdt</code>）。用户的本机 SSH 密钥、服务端设备授权与 <code>~/.cc-desk-tunnel</code> 会话配置均保留。</li>
+      </ul>
+      <div class="box box-ok">
+        <strong>v1.6.0 起：启动器与官方客户端都可以在线更新（需要先配置发布仓库）：</strong>
+        <ul>
+          <li><code>ccd update --check</code>：只查询 GitHub Releases 是否有新的启动器版本，不做任何改动。</li>
+          <li><code>ccd update</code>：下载新启动器，校验 Ed25519 签名与完整 SHA256，替换后运行 <code>-version</code> 健康检查；失败会自动恢复旧版本。</li>
+          <li><code>ccd rollback</code>：恢复上一次更新前的启动器二进制。</li>
+          <li><code>ccd update --client</code>：按服务端实际协议，从签名的官方兼容清单中选择并安装匹配的官方 <code>ccdt</code>；已安装正确版本时不做任何事，不自动降级，也绝不升级服务端。</li>
+          <li><code>ccd update --client --to &lt;x.y.z&gt;</code>：显式安装清单中某个已批准的官方版本（唯一的手动降级入口）。</li>
+        </ul>
+        正常启动时最多每 24 小时在后台检查一次，只提示不安装；GitHub 不可达、超时或限流都不会影响已安装版本的使用。所有更新都保留 <code>~/.ccd</code> 配置、SSH 密钥、known_hosts 与官方客户端登录状态。
+      </div>
+    </section>
+
+    <section id="sec-uninstall">
+      <h2>6. 非破坏性安全卸载</h2>
+      <h3>6.1 Windows 卸载</h3>
+      <p>双击运行安装包或 <code>%LOCALAPPDATA%\Programs\CCD-Client\</code> 目录内的 <code>uninstall.cmd</code>，或在 PowerShell 运行：</p>
+      <pre><code># 默认仅卸载 CCD 启动器、桌面/开始菜单快捷方式与用户 PATH 条目（保留官方 ccdt/GUI 与所有配置）
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\CCD-Client\uninstall.ps1"
+
+# 如需一并卸载离线安装的官方 CC Desk Tunnel GUI 与 ccdt：
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\CCD-Client\uninstall.ps1" -RemoveOfficial</code></pre>
+
+      <h3>6.2 Ubuntu 卸载</h3>
+      <pre><code># 仅卸载 CCD 启动器与创建的桌面/应用菜单快捷方式
+~/.local/share/ccd/uninstall.sh
+
+# 若同时移除官方 ccdt 与（x64 下由 dpkg 安装的）cc-desk-tunnel 桌面端：
+~/.local/share/ccd/uninstall.sh --remove-official</code></pre>
+
+      <div class="box box-ok">
+        <strong>不会损坏现有环境的卸载承诺：</strong>
+        <ul>
+          <li>默认卸载<strong>绝不删除</strong> <code>~/.ssh/config</code>、任何 SSH 私钥/公钥、<code>~/.ssh/known_hosts</code> 中的其他主机记录，也绝不影响任何其他软件的运行。</li>
+          <li><code>~/.ccd</code> 与 <code>~/.cc-desk-tunnel</code> 目录默认保留以防误删凭据；仅当显式传入 <code>-PurgeConfig</code>（Windows）或 <code>--purge-config</code>（Ubuntu）时，才会在卸载阶段清理启动器配置目录。</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    CC Desk Tunnel 跨平台客户端封装指南 · 文档版本 1.5.2 · 对齐官方客户端 v0.3.25 · 启动器 v1.5.2
+  </footer>
+</body>
+</html>

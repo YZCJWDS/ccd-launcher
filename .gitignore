@@ -1,0 +1,37 @@
+# Build outputs and release staging: binaries are built, never committed.
+dist/
+dist-*/
+release-*/
+packages-*/
+*.exe
+
+# The deployment profile of a private build: real server address, pinned TLS
+# fingerprint, server SSH host key. Public builds leave it out entirely.
+packaging/deploy.local.env
+
+# Operator handoff/operations docs describe the real deployment (addresses,
+# fingerprints, runbooks). Only the packaged end-user HTML is public.
+docs/*
+!docs/安装与使用说明.html
+
+# Launcher runtime artefacts that live next to the binary.
+*.running
+*.prev
+*.failed
+*.rolled-back
+.ccd-update-*
+.ccd-client-*
+
+# Logs, state and local scratch.
+*.log
+*.tmp
+test-sandbox/
+audit/
+backup/
+secrets/
+
+# Editor/OS noise.
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

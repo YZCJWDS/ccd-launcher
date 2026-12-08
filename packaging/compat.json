@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "manifest_version": 1,
+  "issued_at": "2026-12-08T00:00:00Z",
+  "min_launcher_version": "1.6.0",
+  "clients": [
+    {
+      "version": "0.3.22",
+      "protocol": 30,
+      "tested": true,
+      "approved": true,
+      "min_launcher_version": "1.4.0",
+      "release_repo": "sun168567/cc-desk-tunnel",
+      "release_tag": "v0.3.22",
+      "notes": "Older official release. Only a server that reports protocol 30 accepts it.",
+      "assets": [
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.22-windows-x64.zip",
+          "sha256": "5a1d07cad752df7df9ab54706cb4445d84c0e690a7c5fa7861eb537b4ab9b5ca"
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.22-linux-x64.tar.gz",
+          "sha256": "5e99b5c6aed900cda4cb3cdf16cac3ead1b248301d64c4801655fb0b93cec3de"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.22-linux-arm64.tar.gz",
+          "sha256": "2e4d9e4e8353bad60d6212f07d707765c8980d92196e16d3e2e6af2042769175"
+        }
+      ]
+    },
+    {
+      "version": "0.3.25",
+      "protocol": 32,
+      "tested": true,
+      "approved": true,
+      "min_launcher_version": "1.5.2",
+      "release_repo": "sun168567/cc-desk-tunnel",
+      "release_tag": "v0.3.25",
+      "notes": "The release the deployed server runs (protocol 32). Verified 2026-12-08 against the live /health answer.",
+      "assets": [
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.25-windows-x64.zip",
+          "sha256": "c56bdca98f488719e8f92bfe19fc94f4068535e59263319e9f90b8b1d724ca59"
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.25-linux-x64.tar.gz",
+          "sha256": "4b5ad0ef52fe23bf04b5097477c0e412c86ab8a24e1f0f12534be3c010b494ba"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.25-linux-arm64.tar.gz",
+          "sha256": "976f8dbdb6a4b8d5ff407ffba2ab731c021d1ab6068246e222e3dff00a82ffe2"
+        }
+      ]
+    },
+    {
+      "version": "0.3.27",
+      "protocol": 33,
+      "tested": false,
+      "approved": false,
+      "min_launcher_version": "1.6.0",
+      "release_repo": "sun168567/cc-desk-tunnel",
+      "release_tag": "v0.3.27",
+      "notes": "Official 0.3.27 raises the wire protocol to 33. The deployed server speaks 32, so a 0.3.27 client is refused by the handshake until the SERVER is upgraded. Digests taken from the official v0.3.27 release metadata; the archives were not installed on any production machine.",
+      "known_issues": [
+        "protocol 33: needs a 0.3.27 server; a 0.3.27 client cannot talk to a protocol-32 server",
+        "server upgrade is a separate, explicitly approved operation; this launcher never upgrades the VPS",
+        "not yet validated end to end against this deployment"
+      ],
+      "upgrade_requirement": "Upgrade the server to 0.3.27 (protocol 33) first, then every Windows/Ubuntu client; all of them must move together.",
+      "assets": [
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.27-windows-x64.zip",
+          "sha256": "a04036edb2ca8e34b2296d465a4f264f2b6dfc99e67b2508cc14b948915a85a2",
+          "size": 147566247
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.27-linux-x64.tar.gz",
+          "sha256": "21d97ff2f9109a43c1700f5f64f2919b3cff9f4abf3d19f0a0db36a9848db96c",
+          "size": 45778881
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.27-linux-arm64.tar.gz",
+          "sha256": "769e295f1a13c312d0561552db5a57c0a882b6b19d48d73d28950113d6820cf9",
+          "size": 45468013
+        }
+      ]
+    }
+  ]
+}

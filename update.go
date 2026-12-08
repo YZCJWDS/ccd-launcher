@@ -1,0 +1,809 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// Launcher self-update.
+//
+// Trust model:
+//   - the release repository is a setting (owner/repo), not a URL taken from
+//     the network;
+//   - the release must be a published, non-prerelease, non-draft GitHub
+//     Release; a branch file is never an update source;
+//   - the binary is only installed after the detached Ed25519 signature over
+//     SHA256SUMS verifies against the key compiled into this binary, and the
+//     binary's own SHA256 matches the signed list;
+//   - the new binary must run and report the expected version before the
+//     previous one is discarded; otherwise it is rolled back automatically;
+//   - an update never kills processes, never touches the tunnel, never
+//     installs a prerelease and never downgrades automatically.
+
+const (
+	updateStateName = "update-state.json"
+	updateLockName  = "update.lock"
+
+	defaultUpdateCheckHours = 24
+	maxReleaseDownloadBytes = 256 << 20
+	updateLockMaxAge        = 30 * time.Minute
+)
+
+var (
+	// Test hooks. Production values are the real GitHub API and the real
+	// executable.
+	githubAPIBase       = "https://api.github.com"
+	updateHTTPClient    = &http.Client{Timeout: 45 * time.Second}
+	executableFunc      = os.Executable
+	nowFunc             = time.Now
+	launcherVersionFunc = launcherVersionOf
+	basicHealthFunc     = basicHealthCheck
+)
+
+var launcherRepoRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// launcherRepoDefault is the repository a private build points at. Public
+// source has no owner baked in: the user sets `launcher_repo` in the config.
+func launcherRepoDefault() string { return deployLauncherRepo }
+
+func launcherRepo(cfg *Config) string {
+	if cfg != nil && strings.TrimSpace(cfg.LauncherRepo) != "" {
+		return strings.TrimSpace(cfg.LauncherRepo)
+	}
+	return launcherRepoDefault()
+}
+
+func updateCheckEnabled(cfg *Config) bool {
+	if cfg == nil || cfg.UpdateCheck == nil {
+		return true
+	}
+	return *cfg.UpdateCheck
+}
+
+func updateCheckInterval(cfg *Config) time.Duration {
+	h := defaultUpdateCheckHours
+	if cfg != nil && cfg.UpdateCheckHours > 0 {
+		h = cfg.UpdateCheckHours
+	}
+	return time.Duration(h) * time.Hour
+}
+
+// ---------- persisted state ----------
+
+type updateState struct {
+	CheckedAt        string `json:"checked_at,omitempty"`
+	LatestVersion    string `json:"latest_version,omitempty"`
+	LatestTag        string `json:"latest_tag,omitempty"`
+	Repo             string `json:"repo,omitempty"`
+	LastError        string `json:"last_error,omitempty"`
+	InstalledVersion string `json:"installed_version,omitempty"`
+	PreviousVersion  string `json:"previous_version,omitempty"`
+	InstalledAt      string `json:"installed_at,omitempty"`
+}
+
+func updateStatePath() string { return statePath(updateStateName) }
+
+func loadUpdateState() updateState {
+	var st updateState
+	data, err := os.ReadFile(updateStatePath())
+	if err != nil {
+		return st
+	}
+	_ = json.Unmarshal(data, &st)
+	return st
+}
+
+func saveUpdateState(st updateState) {
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = writeFileAtomic(updateStatePath(), append(data, '\n'), 0o600)
+}
+
+// ---------- GitHub Releases ----------
+
+type ghAsset struct {
+	Name               string `json:"name"`
+	Size               int64  `json:"size"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+	Digest             string `json:"digest"`
+}
+
+type ghRelease struct {
+	TagName     string    `json:"tag_name"`
+	Name        string    `json:"name"`
+	Draft       bool      `json:"draft"`
+	Prerelease  bool      `json:"prerelease"`
+	PublishedAt time.Time `json:"published_at"`
+	Body        string    `json:"body"`
+	Assets      []ghAsset `json:"assets"`
+}
+
+func (r *ghRelease) version() string { return strings.TrimPrefix(strings.TrimSpace(r.TagName), "v") }
+
+func (r *ghRelease) asset(name string) (ghAsset, bool) {
+	for _, a := range r.Assets {
+		if a.Name == name {
+			return a, true
+		}
+	}
+	return ghAsset{}, false
+}
+
+type httpStatusError struct {
+	Code  int
+	URL   string
+	Reset string
+}
+
+func (e *httpStatusError) Error() string {
+	switch e.Code {
+	case http.StatusTooManyRequests:
+		return fmt.Sprintf("GitHub rate limit reached (HTTP 429%s)", resetSuffix(e.Reset))
+	case http.StatusForbidden:
+		if e.Reset != "" {
+			return fmt.Sprintf("GitHub refused the request (HTTP 403, rate limit resets at %s)", e.Reset)
+		}
+		return "GitHub refused the request (HTTP 403)"
+	case http.StatusNotFound:
+		return "no published release found (HTTP 404)"
+	default:
+		return fmt.Sprintf("GitHub returned HTTP %d", e.Code)
+	}
+}
+
+func resetSuffix(reset string) string {
+	if reset == "" {
+		return ""
+	}
+	return ", resets at " + reset
+}
+
+func isRateLimit(err error) bool {
+	var se *httpStatusError
+	if errors.As(err, &se) {
+		return se.Code == http.StatusTooManyRequests || se.Code == http.StatusForbidden
+	}
+	return false
+}
+
+// checkLatestRelease asks the GitHub Releases API for the newest published,
+// non-prerelease release. Anything else (draft, prerelease, branch content) is
+// not an update source.
+func checkLatestRelease(repo string) (*ghRelease, error) {
+	if !launcherRepoRe.MatchString(repo) {
+		return nil, fmt.Errorf("launcher_repo %q is not an owner/repo pair", repo)
+	}
+	url := strings.TrimRight(githubAPIBase, "/") + "/repos/" + repo + "/releases/latest"
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", appName+"/"+appVersion)
+	resp, err := updateHTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach GitHub: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &httpStatusError{Code: resp.StatusCode, URL: url, Reset: resp.Header.Get("X-RateLimit-Reset")}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the release description: %w", err)
+	}
+	var rel ghRelease
+	if err := json.Unmarshal(body, &rel); err != nil {
+		return nil, fmt.Errorf("the release description is unreadable: %w", err)
+	}
+	if rel.Draft || rel.Prerelease {
+		return nil, errors.New("the newest release is a draft or a prerelease; it is not an update source")
+	}
+	if _, ok := compareVersions(rel.version(), "0.0.0"); !ok {
+		return nil, fmt.Errorf("release tag %q is not a plain x.y.z version", rel.TagName)
+	}
+	return &rel, nil
+}
+
+// assetNameFor is the exact file name this platform expects in a release.
+func assetNameFor(goos, goarch, ver string) (string, error) {
+	switch goos + "/" + goarch {
+	case "windows/amd64":
+		return "ccd-" + ver + "-windows-amd64.exe", nil
+	case "linux/amd64":
+		return "ccd-" + ver + "-linux-amd64", nil
+	case "linux/arm64":
+		return "ccd-" + ver + "-linux-arm64", nil
+	case "darwin/amd64", "darwin/arm64":
+		return "", fmt.Errorf("launcher self-update is not published for %s/%s yet", goos, goarch)
+	default:
+		return "", fmt.Errorf("launcher self-update is not supported on %s/%s", goos, goarch)
+	}
+}
+
+// ---------- download ----------
+
+func downloadToFile(url, dst string, maxBytes int64) (int64, string, error) {
+	if !strings.HasPrefix(url, "https://") {
+		return 0, "", fmt.Errorf("refusing a non-HTTPS download URL: %s", url)
+	}
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("User-Agent", appName+"/"+appVersion)
+	resp, err := updateHTTPClient.Do(req)
+	if err != nil {
+		return 0, "", fmt.Errorf("download failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, "", &httpStatusError{Code: resp.StatusCode, URL: url, Reset: resp.Header.Get("X-RateLimit-Reset")}
+	}
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, "", err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxBytes+1))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(dst)
+		return 0, "", fmt.Errorf("download interrupted after %d bytes: %w", n, err)
+	}
+	if n > maxBytes {
+		_ = os.Remove(dst)
+		return 0, "", fmt.Errorf("download exceeds the %d byte limit — ABORTED", maxBytes)
+	}
+	if resp.ContentLength > 0 && n != resp.ContentLength {
+		_ = os.Remove(dst)
+		return 0, "", fmt.Errorf("download is incomplete: got %d of %d bytes", n, resp.ContentLength)
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func fetchReleaseBytes(rel *ghRelease, name string, maxBytes int64) ([]byte, error) {
+	a, ok := rel.asset(name)
+	if !ok {
+		return nil, fmt.Errorf("release %s does not publish %s", rel.TagName, name)
+	}
+	dir, err := ensureStateDir()
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(dir, ".download-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpName := tmp.Name()
+	_ = tmp.Close()
+	defer os.Remove(tmpName)
+	if _, _, err := downloadToFile(a.BrowserDownloadURL, tmpName, maxBytes); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(tmpName)
+}
+
+// ---------- locks and guards ----------
+
+// interactiveSessionBusy reports whether another launcher instance is holding
+// an interactive CCD session. Replacing the launcher while a research session
+// runs is exactly what the update must not do.
+func interactiveSessionBusy() (bool, string) {
+	p := filepath.Join(filepath.Dir(configPath()), "session.lock")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return false, ""
+	}
+	var pid int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err != nil || pid <= 0 {
+		return false, ""
+	}
+	if pid == os.Getpid() || !processAlive(pid) {
+		return false, ""
+	}
+	return true, fmt.Sprintf("another CCD session is running (PID %d); the launcher never replaces itself or the official client while a session is active — exit that session first", pid)
+}
+
+func acquireUpdateLock() (func(), error) {
+	dir, err := ensureStateDir()
+	if err != nil {
+		return nil, err
+	}
+	p := filepath.Join(dir, updateLockName)
+	for attempt := 0; attempt < 2; attempt++ {
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			fmt.Fprintf(f, "%d %s\n", os.Getpid(), nowFunc().Format(time.RFC3339))
+			_ = f.Close()
+			return func() { _ = os.Remove(p) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("cannot create %s: %w", p, err)
+		}
+		data, _ := os.ReadFile(p)
+		fields := strings.Fields(string(data))
+		pid := 0
+		if len(fields) > 0 {
+			fmt.Sscanf(fields[0], "%d", &pid)
+		}
+		stale := pid <= 0 || !processAlive(pid)
+		if st, err := os.Stat(p); err == nil && nowFunc().Sub(st.ModTime()) > updateLockMaxAge {
+			stale = true
+		}
+		if !stale {
+			return nil, fmt.Errorf("another update is already running (PID %d, lock %s) — wait for it to finish", pid, p)
+		}
+		_ = os.Remove(p)
+	}
+	return nil, fmt.Errorf("cannot take the update lock %s", p)
+}
+
+// ---------- version health ----------
+
+// launcherVersionOf runs `-version` on a binary and returns the version it
+// reports. It makes no network or model request.
+func launcherVersionOf(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	outBytes, err := exec.CommandContext(ctx, path, "-version").CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%s -version failed: %w (%s)", path, err, strings.TrimSpace(string(outBytes)))
+	}
+	fields := strings.Fields(string(outBytes))
+	if len(fields) < 2 || fields[0] != appName {
+		return "", fmt.Errorf("%s -version printed an unexpected answer: %q", path, strings.TrimSpace(string(outBytes)))
+	}
+	return fields[1], nil
+}
+
+// verifyLauncherBinary is the post-install health gate: the new binary must
+// run and report the version it claims to be.
+func verifyLauncherBinary(path, want string) error {
+	got, err := launcherVersionFunc(path)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("the new binary reports version %s, expected %s", got, want)
+	}
+	return nil
+}
+
+// basicHealthCheck runs the read-only `-check` of the new binary. A failure is
+// reported but does not roll the update back: `-check` also inspects the
+// tunnel, which may legitimately be down.
+func basicHealthCheck(path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "-check")
+	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	return cmd.Run()
+}
+
+// ---------- commands ----------
+
+func selfBinaryPath() (string, error) {
+	exe, err := executableFunc()
+	if err != nil {
+		return "", fmt.Errorf("cannot locate this executable: %w", err)
+	}
+	exe, err = filepath.Abs(exe)
+	if err != nil {
+		return "", err
+	}
+	if st, err := os.Stat(exe); err != nil || st.IsDir() {
+		return "", fmt.Errorf("this executable (%s) is not a regular file", exe)
+	}
+	return exe, nil
+}
+
+func printUpdateCheckResult(cfg *Config, rel *ghRelease) {
+	ver := rel.version()
+	cmp, _ := compareVersions(ver, appVersion)
+	outf("[i] launcher %s (%s/%s), update channel %s\n", appVersion, runtime.GOOS, runtime.GOARCH, launcherRepo(cfg))
+	switch {
+	case cmp > 0:
+		outf("[*] a newer launcher is available: %s -> %s (published %s)\n", appVersion, ver, rel.PublishedAt.Format("2006-01-02"))
+		outln("    run `ccd update` to install it (Ed25519-signed release, verified before install)")
+	case cmp == 0:
+		outf("[+] already up to date (%s is the newest published release)\n", ver)
+	default:
+		outf("[i] the release channel is older (%s) than this launcher (%s); automatic downgrade is refused\n", ver, appVersion)
+	}
+}
+
+// runUpdateCheck implements `ccd update --check`.
+func runUpdateCheck(cfg *Config, log *Logger) int {
+	repo := launcherRepo(cfg)
+	if repo == "" {
+		outln("[!] launcher_repo is not configured, so no update channel is known.")
+		outln("    set it in ~/.ccd/config.json (\"launcher_repo\": \"owner/repo\"), or build with -X main.deployLauncherRepo=owner/repo")
+		return 1
+	}
+	rel, err := checkLatestRelease(repo)
+	st := loadUpdateState()
+	if err != nil {
+		st.Repo = repo
+		st.LastError = err.Error()
+		saveUpdateState(st)
+		if isRateLimit(err) {
+			outf("[!] GitHub is rate limiting this machine: %v\n", err)
+			outln("    the launcher keeps working with the installed version; try again later")
+		} else {
+			outf("[!] cannot check for updates: %v\n", err)
+			outln("    GitHub being unreachable never blocks this launcher; try again later")
+		}
+		log.logf("update check failed: %v", err)
+		return 1
+	}
+	st.CheckedAt = nowFunc().UTC().Format(time.RFC3339)
+	st.LatestVersion = rel.version()
+	st.LatestTag = rel.TagName
+	st.Repo = repo
+	st.LastError = ""
+	saveUpdateState(st)
+	printUpdateCheckResult(cfg, rel)
+	return 0
+}
+
+// runSelfUpdate implements `ccd update`.
+func runSelfUpdate(cfg *Config, log *Logger) int {
+	if busy, why := interactiveSessionBusy(); busy {
+		outf("[!] %s\n", why)
+		return 1
+	}
+	repo := launcherRepo(cfg)
+	if repo == "" {
+		outln("[!] launcher_repo is not configured; nothing to update from.")
+		outln("    set it in ~/.ccd/config.json (\"launcher_repo\": \"owner/repo\")")
+		return 1
+	}
+	target, err := selfBinaryPath()
+	if err != nil {
+		fail("%v", err)
+	}
+
+	release, err := checkLatestRelease(repo)
+	if err != nil {
+		outf("[!] cannot check for updates: %v\n", err)
+		outln("    nothing was changed; the installed launcher keeps working")
+		return 1
+	}
+	latest := release.version()
+	cmp, ok := compareVersions(latest, appVersion)
+	if !ok {
+		outf("[!] release tag %q is not a plain x.y.z version — refusing\n", release.TagName)
+		return 1
+	}
+	if cmp == 0 {
+		outf("[+] launcher %s is already the newest published release — nothing to do.\n", appVersion)
+		return 0
+	}
+	if cmp < 0 {
+		outf("[!] the release channel (%s) is older than the installed launcher (%s).\n", latest, appVersion)
+		outln("    automatic downgrade is refused. Use the package manager or the offline installer if you really need an older build.")
+		return 1
+	}
+
+	unlock, err := acquireUpdateLock()
+	if err != nil {
+		outf("[!] %v\n", err)
+		return 1
+	}
+	defer unlock()
+
+	name, err := assetNameFor(runtime.GOOS, runtime.GOARCH, latest)
+	if err != nil {
+		outf("[!] %v\n", err)
+		return 1
+	}
+	outf("[*] updating launcher %s -> %s (%s/%s)\n", appVersion, latest, runtime.GOOS, runtime.GOARCH)
+	outf("    binary: %s\n", target)
+
+	// 1. signed digest list
+	sumsData, err := fetchReleaseBytes(release, "SHA256SUMS", 1<<20)
+	if err != nil {
+		outf("[!] %v\n", err)
+		outln("    a release without a digest list is not installable; nothing was changed")
+		return 1
+	}
+	sigData, err := fetchReleaseBytes(release, "SHA256SUMS.ed25519", 1<<16)
+	if err != nil {
+		outf("[!] %v\n", err)
+		outln("    a release without a signature is not installable; nothing was changed")
+		return 1
+	}
+	if err := verifyDetached(sumsData, sigData); err != nil {
+		outf("[!] release signature check failed: %v\n", err)
+		return 1
+	}
+	outln("[+] release signature verified (Ed25519)")
+	sums, err := parseSHA256SUMS(sumsData)
+	if err != nil {
+		outf("[!] %v\n", err)
+		return 1
+	}
+	wantSHA, ok := sums[name]
+	if !ok {
+		outf("[!] the signed digest list does not cover %s — refusing\n", name)
+		return 1
+	}
+
+	// 2. download next to the target so the final rename stays on one filesystem
+	dir := filepath.Dir(target)
+	if err := checkWritableDir(dir); err != nil {
+		outf("[!] %v\n", err)
+		outln("    install into a directory you can write to, or run the update with the rights that own the binary")
+		return 1
+	}
+	tmpDir, err := os.MkdirTemp(dir, ".ccd-update-")
+	if err != nil {
+		outf("[!] cannot create a staging directory in %s: %v\n", dir, err)
+		return 1
+	}
+	defer os.RemoveAll(tmpDir)
+	staged := filepath.Join(tmpDir, name)
+	asset, _ := release.asset(name)
+	size, gotSHA, err := downloadToFile(asset.BrowserDownloadURL, staged, maxReleaseDownloadBytes)
+	if err != nil {
+		outf("[!] %v\n", err)
+		return 1
+	}
+	if asset.Size > 0 && size != asset.Size {
+		outf("[!] downloaded %d bytes but the release lists %d — ABORTED\n", size, asset.Size)
+		return 1
+	}
+	if !strings.EqualFold(gotSHA, wantSHA) {
+		outf("[!] SHA256 mismatch: got %s, signed list says %s — ABORTED\n", gotSHA, wantSHA)
+		return 1
+	}
+	outf("[+] SHA256 verified: %s (%d bytes)\n", gotSHA, size)
+
+	// 3. replace, verify, roll back on failure
+	previous, err := replaceLauncherBinary(target, staged)
+	if err != nil {
+		outf("[!] cannot replace %s: %v\n", target, err)
+		return 1
+	}
+	if err := verifyLauncherBinary(target, latest); err != nil {
+		outf("[!] the new launcher failed its health check: %v\n", err)
+		if rerr := restoreLauncherBinary(target, previous); rerr != nil {
+			outf("[!] automatic rollback also failed: %v — restore %s to %s by hand\n", rerr, previous, target)
+			return 1
+		}
+		outln("[+] previous launcher restored; nothing was changed")
+		return 1
+	}
+	outf("[+] launcher %s installed and verified (%s)\n", latest, target)
+	if err := basicHealthFunc(target); err != nil {
+		outf("[i] the new binary's `-check` did not complete: %v (version check passed)\n", err)
+	}
+	st := loadUpdateState()
+	st.InstalledVersion = latest
+	st.PreviousVersion = appVersion
+	st.InstalledAt = nowFunc().UTC().Format(time.RFC3339)
+	st.CheckedAt = st.InstalledAt
+	st.LatestVersion = latest
+	st.LatestTag = release.TagName
+	st.Repo = repo
+	st.LastError = ""
+	saveUpdateState(st)
+	outln("[i] rollback: `ccd rollback` restores the previous launcher")
+	log.logf("launcher updated %s -> %s", appVersion, latest)
+	return 0
+}
+
+// runRollback implements `ccd rollback`.
+func runRollback(cfg *Config, log *Logger) int {
+	if busy, why := interactiveSessionBusy(); busy {
+		outf("[!] %s\n", why)
+		return 1
+	}
+	target, err := selfBinaryPath()
+	if err != nil {
+		fail("%v", err)
+	}
+	previous := target + ".prev"
+	if !isFile(previous) {
+		outf("[!] no previous launcher recorded next to %s\n", target)
+		outln("    only a self-update made by `ccd update` keeps a rollback copy")
+		return 1
+	}
+	prevVer, err := launcherVersionFunc(previous)
+	if err != nil {
+		outf("[!] the rollback copy is not runnable: %v\n", err)
+		return 1
+	}
+	cmp, ok := compareVersions(prevVer, appVersion)
+	if !ok {
+		outf("[!] the rollback copy reports %q, which is not a version — refusing\n", prevVer)
+		return 1
+	}
+	if cmp == 0 {
+		outf("[!] the rollback copy is the same version (%s) as the running launcher — nothing to roll back\n", prevVer)
+		return 1
+	}
+	if cmp > 0 {
+		outf("[!] the rollback copy is newer (%s) than the running launcher (%s) — that is an upgrade, use `ccd update`\n", prevVer, appVersion)
+		return 1
+	}
+	unlock, err := acquireUpdateLock()
+	if err != nil {
+		outf("[!] %v\n", err)
+		return 1
+	}
+	defer unlock()
+
+	outf("[*] rolling launcher back %s -> %s\n", appVersion, prevVer)
+	if err := restoreLauncherBinary(target, previous); err != nil {
+		outf("[!] rollback failed: %v\n", err)
+		return 1
+	}
+	if err := verifyLauncherBinary(target, prevVer); err != nil {
+		outf("[!] the restored binary failed its health check: %v — restoring the newer one\n", err)
+		if rerr := revertRollback(target); rerr != nil {
+			outf("[!] could not restore the newer binary automatically: %v\n", rerr)
+			return 1
+		}
+		outln("[i] the newer launcher is in place again; nothing was changed")
+		return 1
+	}
+	st := loadUpdateState()
+	st.InstalledVersion = prevVer
+	st.PreviousVersion = appVersion
+	st.InstalledAt = nowFunc().UTC().Format(time.RFC3339)
+	saveUpdateState(st)
+	outf("[+] launcher %s restored and verified\n", prevVer)
+	log.logf("launcher rolled back %s -> %s", appVersion, prevVer)
+	return 0
+}
+
+func checkWritableDir(dir string) error {
+	f, err := os.CreateTemp(dir, ".ccd-write-test-*")
+	if err != nil {
+		return fmt.Errorf("%s is not writable: %w", dir, err)
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
+// ---------- low-frequency background check ----------
+
+// noteAvailableUpdate prints the one-line hint from the cached check. It never
+// touches the network, so a normal start is never delayed.
+func noteAvailableUpdate(cfg *Config) bool {
+	if !updateCheckEnabled(cfg) {
+		return false
+	}
+	st := loadUpdateState()
+	if st.LatestVersion == "" {
+		return false
+	}
+	if cmp, ok := compareVersions(st.LatestVersion, appVersion); ok && cmp > 0 {
+		outf("[i] launcher %s is available (installed %s) — run `ccd update` when convenient; nothing was changed.\n", st.LatestVersion, appVersion)
+		return true
+	}
+	return false
+}
+
+// maybeBackgroundUpdateCheck refreshes the cached release information at most
+// once per interval. It runs in the background and never prints: the hint is
+// shown on the next start, before the official client takes over the terminal.
+// Any failure is swallowed by design — an unreachable GitHub must never affect
+// starting a compatible, installed version.
+func maybeBackgroundUpdateCheck(cfg *Config, log *Logger) {
+	if cfg == nil || !updateCheckEnabled(cfg) {
+		return
+	}
+	repo := launcherRepo(cfg)
+	if repo == "" {
+		return
+	}
+	noteAvailableUpdate(cfg)
+	st := loadUpdateState()
+	if st.CheckedAt != "" {
+		if t, err := time.Parse(time.RFC3339, st.CheckedAt); err == nil {
+			if nowFunc().Sub(t) < updateCheckInterval(cfg) {
+				return
+			}
+		}
+	}
+	go func() {
+		rel, err := checkLatestRelease(repo)
+		if err != nil {
+			st.LastError = err.Error()
+			st.Repo = repo
+			saveUpdateState(st)
+			if log != nil {
+				log.logf("background update check failed: %v", err)
+			}
+			return
+		}
+		st.CheckedAt = nowFunc().UTC().Format(time.RFC3339)
+		st.LatestVersion = rel.version()
+		st.LatestTag = rel.TagName
+		st.Repo = repo
+		st.LastError = ""
+		saveUpdateState(st)
+	}()
+}
+
+// cleanupUpdateLeftovers removes staging files a killed update may have left
+// next to the binary. It never touches a running image.
+func cleanupUpdateLeftovers() {
+	target, err := selfBinaryPath()
+	if err != nil {
+		return
+	}
+	cleanupStaleUpdateFiles(target)
+}
+
+// printUpdateDiagnostics is the read-only update/compatibility section of
+// `ccd -check`. Nothing here downloads, installs or starts a process.
+func printUpdateDiagnostics(cfg *Config, serverProtocol int) {
+	outln("[7] updates and compatibility")
+	repo := launcherRepo(cfg)
+	if repo == "" {
+		outln("    launcher repo   : not configured (online updates disabled)")
+	} else {
+		outf("    launcher repo   : %s\n", repo)
+	}
+	enabled := "enabled"
+	if !updateCheckEnabled(cfg) {
+		enabled = "disabled"
+	}
+	outf("    auto check      : %s, at most every %dh (never blocks a start)\n", enabled, int(updateCheckInterval(cfg).Hours()))
+	st := loadUpdateState()
+	outf("    last check      : %s\n", orNone(st.CheckedAt))
+	outf("    latest known    : %s\n", orNone(st.LatestVersion))
+	if st.InstalledVersion != "" {
+		outf("    last install    : %s (previous %s, %s)\n", st.InstalledVersion, orNone(st.PreviousVersion), orNone(st.InstalledAt))
+	}
+	if st.LastError != "" {
+		outf("    last error      : %s\n", st.LastError)
+	}
+	if m, note := loadCompat(); m != nil {
+		outf("    client manifest : v%d, %d official releases, issued %s\n", m.ManifestVersion, len(m.Clients), orNone(m.IssuedAt))
+		if note != "" {
+			outf("    manifest note   : %s\n", note)
+		}
+		if serverProtocol > 0 {
+			if c, usable, err := selectClientForProtocol(m, serverProtocol); err == nil {
+				outf("    target client   : %s (protocol %d%s)\n", c.Version, c.Protocol, map[bool]string{true: ", approved", false: ""}[usable])
+			} else if c.Version != "" {
+				outf("    target client   : %s (protocol %d) — %v\n", c.Version, c.Protocol, err)
+			} else {
+				outf("    target client   : none — %v\n", err)
+			}
+		} else {
+			outln("    target client   : unknown (server protocol not confirmed right now)")
+		}
+	}
+	ic := detectInstalledClients()
+	if ic.CLIVer != "" {
+		outf("    installed ccdt  : %s (%s)\n", ic.CLIVer, ic.CLIPath)
+	}
+	if ic.GUIVer != "" {
+		outf("    GUI ccdt        : %s (%s)\n", ic.GUIVer, ic.GUIPath)
+	}
+}

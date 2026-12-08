@@ -1,0 +1,515 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// ---------- manifest ----------
+
+func TestEmbeddedManifestIsValidAndCoversTheDeployment(t *testing.T) {
+	m, err := embeddedCompat()
+	if err != nil {
+		t.Fatalf("the built-in manifest must be valid: %v", err)
+	}
+	if m.ManifestVersion < 1 {
+		t.Fatal("the built-in manifest needs a version")
+	}
+	for _, proto := range []int{30, 32, 33} {
+		if _, _, err := selectClientForProtocol(m, proto); err != nil && !strings.Contains(err.Error(), "not approved") {
+			t.Fatalf("protocol %d should be known: %v", proto, err)
+		}
+	}
+	c, ok := m.client("0.3.25")
+	if !ok || c.Protocol != 32 || !c.Tested || !c.Approved {
+		t.Fatalf("0.3.25 must be the approved protocol-32 client: %+v", c)
+	}
+	c27, ok := m.client("0.3.27")
+	if !ok {
+		t.Fatal("0.3.27 must be recorded")
+	}
+	if c27.Protocol != 33 || c27.Tested || c27.Approved {
+		t.Fatalf("0.3.27 must be recorded as protocol 33, untested and unapproved: %+v", c27)
+	}
+	if c27.UpgradeRequirement == "" {
+		t.Fatal("0.3.27 must state the upgrade requirement")
+	}
+	if _, ok := c27.assetFor("windows", "amd64"); !ok {
+		t.Fatal("0.3.27 needs the Windows artifact")
+	}
+	if _, ok := c27.assetFor("linux", "arm64"); !ok {
+		t.Fatal("0.3.27 needs the linux/arm64 artifact")
+	}
+}
+
+func TestSelectClientForProtocol(t *testing.T) {
+	m, err := embeddedCompat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, usable, err := selectClientForProtocol(m, 32)
+	if err != nil || !usable || c.Version != "0.3.25" {
+		t.Fatalf("protocol 32 -> 0.3.25, got %+v usable=%v err=%v", c, usable, err)
+	}
+	c, usable, err = selectClientForProtocol(m, 30)
+	if err != nil || !usable || c.Version != "0.3.22" {
+		t.Fatalf("protocol 30 -> 0.3.22, got %+v usable=%v err=%v", c, usable, err)
+	}
+	c, usable, err = selectClientForProtocol(m, 33)
+	if err == nil || usable {
+		t.Fatalf("protocol 33 is not approved, so it must not be selected: %+v usable=%v", c, usable)
+	}
+	if c.Version != "0.3.27" || !strings.Contains(err.Error(), "not approved") {
+		t.Fatalf("the unapproved candidate should be named: %+v %v", c, err)
+	}
+	if _, _, err := selectClientForProtocol(m, 99); err == nil {
+		t.Fatal("an unknown protocol must be refused, not guessed")
+	}
+	if _, _, err := selectClientForProtocol(m, 0); err == nil {
+		t.Fatal("an unknown server protocol must be refused")
+	}
+}
+
+func TestCompatManifestValidation(t *testing.T) {
+	base := func() *compatManifest {
+		m, err := embeddedCompat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	cases := []struct {
+		name   string
+		mutate func(*compatManifest)
+		want   string
+	}{
+		{"schema", func(m *compatManifest) { m.Schema = 2 }, "schema"},
+		{"version", func(m *compatManifest) { m.ManifestVersion = 0 }, "no version"},
+		{"expired", func(m *compatManifest) { m.ExpiresAt = "2020-01-01T00:00:00Z" }, "expired"},
+		{"future launcher", func(m *compatManifest) { m.MinLauncherVersion = "99.0.0" }, "needs launcher"},
+		{"no clients", func(m *compatManifest) { m.Clients = nil }, "no official clients"},
+		{"bad version", func(m *compatManifest) { m.Clients[0].Version = "0.3" }, "invalid client version"},
+		{"no protocol", func(m *compatManifest) { m.Clients[0].Protocol = 0 }, "no protocol"},
+		{"foreign repo", func(m *compatManifest) { m.Clients[0].ReleaseRepo = "evil/mirror" }, "not the official repository"},
+		{"no tag", func(m *compatManifest) { m.Clients[0].ReleaseTag = "main" }, "no release tag"},
+		{"no assets", func(m *compatManifest) { m.Clients[0].Assets = nil }, "no artifacts"},
+		{"short sha", func(m *compatManifest) { m.Clients[0].Assets[0].SHA256 = "abcd" }, "full SHA256"},
+		{"path name", func(m *compatManifest) { m.Clients[0].Assets[0].Name = "../evil" }, "invalid artifact name"},
+		{"platform", func(m *compatManifest) { m.Clients[0].Assets[0].OS = "plan9" }, "unsupported platform"},
+		{"duplicate", func(m *compatManifest) { m.Clients = append(m.Clients, m.Clients[0]) }, "twice"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := base()
+			tc.mutate(m)
+			err := validateCompat(m)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
+	testHome(t)
+	priv := newTestSigner(t)
+	m, _ := embeddedCompat()
+	m.ManifestVersion = 7
+	m.Clients[1].Notes = "cached copy"
+	body, _ := json.Marshal(m)
+	if err := os.MkdirAll(stateDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(compatCachePath(), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath(compatCacheSigName), signBytes(priv, body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, note := loadCompat()
+	if note != "" {
+		t.Fatalf("unexpected note: %s", note)
+	}
+	if got.ManifestVersion != 7 || got.Clients[1].Notes != "cached copy" {
+		t.Fatalf("the signed cache should win: %+v", got)
+	}
+
+	// Tamper with the cached bytes: the signature no longer matches.
+	tampered := bytes.Replace(body, []byte("cached copy"), []byte("evil copy"), 1)
+	if err := os.WriteFile(compatCachePath(), tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, note = loadCompat()
+	if note == "" || got.ManifestVersion != 1 {
+		t.Fatalf("a tampered cache must fall back to the built-in manifest: v%d note=%q", got.ManifestVersion, note)
+	}
+
+	// A cache signed by another key is refused too.
+	if err := os.WriteFile(compatCachePath(), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, rogue, _ := ed25519.GenerateKey(rand.Reader)
+	if err := os.WriteFile(statePath(compatCacheSigName), signBytes(rogue, body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, note = loadCompat()
+	if note == "" || got.ManifestVersion != 1 {
+		t.Fatalf("a foreign signature must be refused: v%d note=%q", got.ManifestVersion, note)
+	}
+}
+
+func TestLoadCompatIgnoresAnOlderCachedManifest(t *testing.T) {
+	testHome(t)
+	priv := newTestSigner(t)
+	m, _ := embeddedCompat()
+	m.ManifestVersion = 0 // invalid, but also older
+	m.ManifestVersion = 1
+	body, _ := json.Marshal(m)
+	if err := os.MkdirAll(stateDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(compatCachePath(), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath(compatCacheSigName), signBytes(priv, body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := loadCompat(); got.ManifestVersion != 1 {
+		t.Fatalf("got v%d", got.ManifestVersion)
+	}
+}
+
+func TestRefreshCompatVerifiesSignatureExpiryAndRollback(t *testing.T) {
+	testHome(t)
+	priv := newTestSigner(t)
+	m, _ := embeddedCompat()
+	m.ManifestVersion = 3
+	body, _ := json.Marshal(m)
+	f := newFakeRelease(t, "v9.9.9", map[string][]byte{
+		compatCacheName:    body,
+		compatCacheSigName: signBytes(priv, body),
+	})
+	oldBase := compatBaseURLFunc
+	compatBaseURLFunc = func(string) string { return f.srv.URL + "/download/" }
+	t.Cleanup(func() { compatBaseURLFunc = oldBase })
+
+	got, note, err := refreshCompat(updateCfg())
+	if err != nil || note != "" {
+		t.Fatalf("refresh failed: %v %s", err, note)
+	}
+	if got.ManifestVersion != 3 {
+		t.Fatalf("got v%d", got.ManifestVersion)
+	}
+	if _, err := os.Stat(compatCachePath()); err != nil {
+		t.Fatal("the verified manifest was not cached")
+	}
+
+	// Same or older manifest version is a rollback attempt.
+	m.ManifestVersion = 2
+	body2, _ := json.Marshal(m)
+	f.files[compatCacheName] = body2
+	f.files[compatCacheSigName] = signBytes(priv, body2)
+	if _, _, err := refreshCompat(updateCfg()); err == nil || !strings.Contains(err.Error(), "rollback") {
+		t.Fatalf("a manifest rollback must be refused, got %v", err)
+	}
+
+	// Expired manifest.
+	m.ManifestVersion = 4
+	m.ExpiresAt = "2020-01-01T00:00:00Z"
+	body3, _ := json.Marshal(m)
+	f.files[compatCacheName] = body3
+	f.files[compatCacheSigName] = signBytes(priv, body3)
+	if _, _, err := refreshCompat(updateCfg()); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("an expired manifest must be refused, got %v", err)
+	}
+
+	// Wrong signature.
+	_, rogue, _ := ed25519.GenerateKey(rand.Reader)
+	f.files[compatCacheSigName] = signBytes(rogue, body3)
+	if _, _, err := refreshCompat(updateCfg()); err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("a bad signature must be refused, got %v", err)
+	}
+}
+
+// ---------- client update ----------
+
+type clientFixture struct {
+	cfg       *Config
+	installed *installedClients
+	installs  []string
+	downloads []string
+	restore   func()
+}
+
+// newClientFixture wires the client-update hooks: a fixed server protocol, a
+// manifest served without network, fake detection and a fake installer.
+func newClientFixture(t *testing.T, protocol int, installed installedClients) *clientFixture {
+	t.Helper()
+	testHome(t)
+	f := &clientFixture{cfg: updateCfg(), installed: &installed}
+	oldDetect, oldInstall := detectClientsFunc, installOfficialArchiveFunc
+	oldProbe, oldRefresh := probeServerProtocolFunc, refreshCompatFunc
+	detectClientsFunc = func() installedClients { return *f.installed }
+	installOfficialArchiveFunc = func(archive string) error {
+		f.installs = append(f.installs, archive)
+		return nil
+	}
+	probeServerProtocolFunc = func(*Config) (int, error) {
+		if protocol <= 0 {
+			return 0, errors.New("tunnel not healthy")
+		}
+		return protocol, nil
+	}
+	refreshCompatFunc = func(*Config) (*compatManifest, string, error) {
+		m, err := embeddedCompat()
+		return m, "", err
+	}
+	f.restore = func() {
+		detectClientsFunc, installOfficialArchiveFunc = oldDetect, oldInstall
+		probeServerProtocolFunc, refreshCompatFunc = oldProbe, oldRefresh
+	}
+	t.Cleanup(f.restore)
+	return f
+}
+
+func TestClientUpdateIsIdempotentWhenTheRightVersionIsInstalled(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 32, installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.25"})
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true}); code != 0 {
+		t.Fatalf("idempotent update failed: %d\n%s", code, buf.String())
+	}
+	if len(f.installs) != 0 {
+		t.Fatalf("the official client was reinstalled: %v", f.installs)
+	}
+	if !strings.Contains(buf.String(), "already installed") {
+		t.Fatalf("expected an explicit no-op:\n%s", buf.String())
+	}
+}
+
+func TestClientUpdateInstallsTheVerifiedArtifact(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 32, installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.22"})
+	archive := []byte("official archive fixture")
+	name, err := assetNameFor(runtime.GOOS, runtime.GOARCH, "0.3.25")
+	if err != nil {
+		t.Skip("this platform has no official client artifact")
+	}
+	m, _ := embeddedCompat()
+	c, _ := m.client("0.3.25")
+	c.Assets = []compatAsset{{OS: runtime.GOOS, Arch: runtime.GOARCH, Name: name, SHA256: sha256Hex(archive), Size: int64(len(archive))}}
+	m.Clients[1] = c
+	refreshCompatFunc = func(*Config) (*compatManifest, string, error) { return m, "", nil }
+	fake := newFakeRelease(t, "v0.3.25", map[string][]byte{name: archive})
+	oldBase := officialDownloadBaseFunc
+	officialDownloadBaseFunc = func(string, string) string { return fake.srv.URL + "/download/" }
+	t.Cleanup(func() { officialDownloadBaseFunc = oldBase })
+
+	// Detection returns the old version first, the new one after installing.
+	calls := 0
+	detectClientsFunc = func() installedClients {
+		calls++
+		if calls == 1 {
+			return installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.22"}
+		}
+		return installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.25"}
+	}
+
+	if err := os.MkdirAll(filepath.Dir(configPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath(), []byte(`{"expected_ccdt_version":"0.3.22","future_field":"keep"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ := loadConfig()
+
+	if code := runClientUpdate(loaded, nil, &options{clientUpdate: true}); code != 0 {
+		t.Fatalf("client update failed: %d\n%s", code, buf.String())
+	}
+	if len(f.installs) != 1 {
+		t.Fatalf("the official installer should run once: %v", f.installs)
+	}
+	if !strings.Contains(buf.String(), "SHA256 verified") {
+		t.Fatalf("the digest should be verified://n%s", buf.String())
+	}
+	data, _ := os.ReadFile(configPath())
+	if !strings.Contains(string(data), `"expected_ccdt_version": "0.3.25"`) {
+		t.Fatalf("the pin was not recorded: %s", data)
+	}
+	if !strings.Contains(string(data), "future_field") {
+		t.Fatalf("an unknown config field was lost: %s", data)
+	}
+	st := loadClientState()
+	if st.InstalledVersion != "0.3.25" || st.PreviousVersion != "0.3.22" {
+		t.Fatalf("unexpected client state: %+v", st)
+	}
+}
+
+func TestClientUpdateRefusesSHA256Mismatch(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 32, installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.22"})
+	m, _ := embeddedCompat()
+	archive := []byte("official archive fixture")
+	hostAsset := compatAsset{OS: runtime.GOOS, Arch: runtime.GOARCH, Name: "ccdt-0.3.25-test.tar.gz", SHA256: strings.Repeat("00", 32)}
+	m.Clients[1].Assets = []compatAsset{hostAsset}
+	fake := newFakeRelease(t, "v0.3.25", map[string][]byte{hostAsset.Name: archive})
+	oldBase := officialDownloadBaseFunc
+	officialDownloadBaseFunc = func(string, string) string { return fake.srv.URL + "/download/" }
+	t.Cleanup(func() { officialDownloadBaseFunc = oldBase })
+	refreshCompatFunc = func(*Config) (*compatManifest, string, error) { return m, "", nil }
+
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true}); code == 0 {
+		t.Fatalf("a digest mismatch must abort:\n%s", buf.String())
+	}
+	if len(f.installs) != 0 {
+		t.Fatal("the installer ran despite a digest mismatch")
+	}
+	if !strings.Contains(buf.String(), "SHA256 mismatch") {
+		t.Fatalf("the reason should be explicit:\n%s", buf.String())
+	}
+}
+
+func TestClientUpdateRefusesUnknownProtocol(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 99, installedClients{CLIVer: "0.3.25"})
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true}); code == 0 {
+		t.Fatalf("an unknown server protocol must be refused:\n%s", buf.String())
+	}
+	if len(f.installs) != 0 {
+		t.Fatal("nothing should be installed for an unknown protocol")
+	}
+}
+
+func TestClientUpdateRefusesUnapprovedOfficialVersion(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 33, installedClients{CLIVer: "0.3.25"})
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true}); code == 0 {
+		t.Fatalf("an unapproved official version must not be installed:\n%s", buf.String())
+	}
+	if len(f.installs) != 0 {
+		t.Fatal("0.3.27 must not be installed while it is untested/unapproved")
+	}
+	if !strings.Contains(buf.String(), "upgrade requirement") && !strings.Contains(buf.String(), "not approved") {
+		t.Fatalf("the reason should be explicit:\n%s", buf.String())
+	}
+}
+
+func TestClientUpdateRefusesAutomaticDowngrade(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 32, installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.27"})
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true}); code == 0 {
+		t.Fatalf("an automatic downgrade must be refused:\n%s", buf.String())
+	}
+	if len(f.installs) != 0 {
+		t.Fatal("the client was downgraded without --to")
+	}
+	if !strings.Contains(buf.String(), "--to") {
+		t.Fatalf("the explicit downgrade path should be named:\n%s", buf.String())
+	}
+}
+
+func TestClientUpdateOfflineKeepsTheInstalledClient(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 0, installedClients{CLIVer: "0.3.25"}) // probe fails
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true}); code == 0 {
+		t.Fatalf("an update without a confirmed protocol must fail:\n%s", buf.String())
+	}
+	if len(f.installs) != 0 {
+		t.Fatal("nothing may be installed without a confirmed server protocol")
+	}
+	if !strings.Contains(buf.String(), "left exactly as it is") {
+		t.Fatalf("the outcome should be explicit:\n%s", buf.String())
+	}
+}
+
+func TestClientRollbackUsesTheRecordedVersion(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 32, installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.27"})
+	if err := os.MkdirAll(stateDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saveClientState(clientState{InstalledVersion: "0.3.27", PreviousVersion: "0.3.25"})
+	m, _ := embeddedCompat()
+	archive := []byte("official archive fixture")
+	hostAsset := compatAsset{OS: runtime.GOOS, Arch: runtime.GOARCH, Name: "ccdt-0.3.25-test.tar.gz", SHA256: sha256Hex(archive), Size: int64(len(archive))}
+	c25, _ := m.client("0.3.25")
+	c25.Assets = []compatAsset{hostAsset}
+	m.Clients[1] = c25
+	fake := newFakeRelease(t, "v0.3.25", map[string][]byte{hostAsset.Name: archive})
+	oldBase := officialDownloadBaseFunc
+	officialDownloadBaseFunc = func(string, string) string { return fake.srv.URL + "/download/" }
+	t.Cleanup(func() { officialDownloadBaseFunc = oldBase })
+	refreshCompatFunc = func(*Config) (*compatManifest, string, error) { return m, "", nil }
+	calls := 0
+	detectClientsFunc = func() installedClients {
+		calls++
+		if calls <= 2 {
+			return installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.27"}
+		}
+		return installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.25"}
+	}
+
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true, clientRollback: true}); code != 0 {
+		t.Fatalf("client rollback failed: %d\n%s", code, buf.String())
+	}
+	if len(f.installs) != 1 {
+		t.Fatalf("the official installer should run once: %v", f.installs)
+	}
+}
+
+func TestClientRollbackRefusesWithoutRecordedVersion(t *testing.T) {
+	buf := captureOutput(t)
+	f := newClientFixture(t, 32, installedClients{CLIVer: "0.3.25"})
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true, clientRollback: true}); code == 0 {
+		t.Fatalf("rollback without a record must fail:\n%s", buf.String())
+	}
+}
+
+// ---------- protocol lookup ----------
+
+func TestClientProtocolUsesTheManifest(t *testing.T) {
+	testHome(t)
+	if p, ok := clientProtocol("0.3.27"); !ok || p != 33 {
+		t.Fatalf("0.3.27 must speak 33, got %d ok=%v", p, ok)
+	}
+	if p, ok := clientProtocol("0.3.25"); !ok || p != 32 {
+		t.Fatalf("0.3.25 must speak 32, got %d ok=%v", p, ok)
+	}
+	if _, ok := clientProtocol("0.1.0"); ok {
+		t.Fatal("an unknown release must not be guessed")
+	}
+}
+
+func TestOfficialArchiveURLIsBuiltFromValidatedFields(t *testing.T) {
+	c := compatClient{ReleaseRepo: defaultRepo, ReleaseTag: "v0.3.25"}
+	a := compatAsset{Name: "ccdt-0.3.25-linux-x64.tar.gz"}
+	url, err := officialArchiveURL(c, a)
+	if err != nil || !strings.HasPrefix(url, "https://github.com/"+defaultRepo+"/releases/download/v0.3.25/") {
+		t.Fatalf("unexpected url %q err=%v", url, err)
+	}
+	c.ReleaseRepo = "evil/mirror"
+	if _, err := officialArchiveURL(c, a); err == nil {
+		t.Fatal("a foreign repository must be refused")
+	}
+	c.ReleaseRepo = defaultRepo
+	a.Name = "../../etc/passwd"
+	if _, err := officialArchiveURL(c, a); err == nil {
+		t.Fatal("a path-like artifact name must be refused")
+	}
+}
+
+func TestManifestExpiryIsEnforcedOnUse(t *testing.T) {
+	m, _ := embeddedCompat()
+	m.ExpiresAt = time.Now().Add(-time.Hour).Format(time.RFC3339)
+	if err := validateCompat(m); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("an expired manifest must not be usable, got %v", err)
+	}
+}

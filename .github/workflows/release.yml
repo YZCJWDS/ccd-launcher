@@ -1,0 +1,84 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: vet and unit tests
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+          go test -count=1 -race ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Python signing dependency
+        run: python -m pip install --disable-pip-version-check cryptography
+
+      - name: Import the release signing key
+        env:
+          CCD_RELEASE_KEY: ${{ secrets.CCD_RELEASE_KEY }}
+        run: |
+          set -eu
+          if [ -z "${CCD_RELEASE_KEY:-}" ]; then
+            echo "::error::secret CCD_RELEASE_KEY is not configured; refusing to publish an unsigned release"
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$HOME/.ccd-release"
+          printf '%s' "$CCD_RELEASE_KEY" > "$HOME/.ccd-release/key.json"
+          chmod 600 "$HOME/.ccd-release/key.json"
+
+      - name: Build and sign
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          python packaging/release.py build --version "$version" --key-file "$HOME/.ccd-release/key.json"
+          python packaging/release.py verify --dir "release-$version"
+
+      - name: Remove the signing key from the runner
+        if: always()
+        run: rm -f "$HOME/.ccd-release/key.json"
+
+      - name: Publish the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          # A prerelease tag still produces artifacts, but the launcher only
+          # installs published, non-prerelease releases.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            release-*/ccd-*-windows-amd64.exe
+            release-*/ccd-*-linux-amd64
+            release-*/ccd-*-linux-arm64
+            release-*/ccd-gui-*-windows-amd64.exe
+            release-*/compat.json
+            release-*/compat.json.ed25519
+            release-*/SHA256SUMS
+            release-*/SHA256SUMS.ed25519
+          fail_on_unmatched_files: true
+
+      - name: Keep the signed artifacts as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-release
+          path: release-*/
+          retention-days: 30
