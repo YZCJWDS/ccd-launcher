@@ -25,7 +25,7 @@ func TestEmbeddedManifestIsValidAndCoversTheDeployment(t *testing.T) {
 		t.Fatal("the built-in manifest needs a version")
 	}
 	for _, proto := range []int{30, 32, 33} {
-		if _, _, err := selectClientForProtocol(m, proto); err != nil && !strings.Contains(err.Error(), "not approved") {
+		if _, _, err := selectClientForProtocol(m, proto); err != nil && !strings.Contains(err.Error(), "not tested") && !strings.Contains(err.Error(), "not approved") {
 			t.Fatalf("protocol %d should be known: %v", proto, err)
 		}
 	}
@@ -37,8 +37,8 @@ func TestEmbeddedManifestIsValidAndCoversTheDeployment(t *testing.T) {
 	if !ok {
 		t.Fatal("0.3.27 must be recorded")
 	}
-	if c27.Protocol != 33 || c27.Tested || c27.Approved {
-		t.Fatalf("0.3.27 must be recorded as protocol 33, untested and unapproved: %+v", c27)
+	if c27.Protocol != 33 || c27.Tested || !c27.Approved {
+		t.Fatalf("0.3.27 must be recorded as protocol 33, untested but approved for the coordinated upgrade: %+v", c27)
 	}
 	if c27.UpgradeRequirement == "" {
 		t.Fatal("0.3.27 must state the upgrade requirement")
@@ -66,10 +66,10 @@ func TestSelectClientForProtocol(t *testing.T) {
 	}
 	c, usable, err = selectClientForProtocol(m, 33)
 	if err == nil || usable {
-		t.Fatalf("protocol 33 is not approved, so it must not be selected: %+v usable=%v", c, usable)
+		t.Fatalf("protocol 33 is approved but not runtime-tested, so it must not be auto-selected: %+v usable=%v", c, usable)
 	}
-	if c.Version != "0.3.27" || !strings.Contains(err.Error(), "not approved") {
-		t.Fatalf("the unapproved candidate should be named: %+v %v", c, err)
+	if c.Version != "0.3.27" || !strings.Contains(err.Error(), "not tested") {
+		t.Fatalf("the untested candidate should be named: %+v %v", c, err)
 	}
 	if _, _, err := selectClientForProtocol(m, 99); err == nil {
 		t.Fatal("an unknown protocol must be refused, not guessed")
@@ -149,7 +149,7 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 1 {
+	if note == "" || got.ManifestVersion != 2 {
 		t.Fatalf("a tampered cache must fall back to the built-in manifest: v%d note=%q", got.ManifestVersion, note)
 	}
 
@@ -162,7 +162,7 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 1 {
+	if note == "" || got.ManifestVersion != 2 {
 		t.Fatalf("a foreign signature must be refused: v%d note=%q", got.ManifestVersion, note)
 	}
 }
@@ -183,7 +183,7 @@ func TestLoadCompatIgnoresAnOlderCachedManifest(t *testing.T) {
 	if err := os.WriteFile(statePath(compatCacheSigName), signBytes(priv, body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := loadCompat(); got.ManifestVersion != 1 {
+	if got, _ := loadCompat(); got.ManifestVersion != 2 {
 		t.Fatalf("got v%d", got.ManifestVersion)
 	}
 }

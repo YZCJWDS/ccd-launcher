@@ -249,6 +249,21 @@ func TestParseUpdateAndRollback(t *testing.T) {
 		t.Fatalf("--rollback not parsed: %+v", o)
 	}
 
+	o = mustParse(t, "update", "--rollback")
+	if !o.upgradeRollback {
+		t.Fatalf("--rollback without --client should be the coordinated rollback: %+v", o)
+	}
+
+	o = mustParse(t, "update", "--all", "--to", "0.3.27")
+	if !o.upgradeAll || o.clientTo != "0.3.27" {
+		t.Fatalf("--all --to not parsed: %+v", o)
+	}
+
+	o = mustParse(t, "update", "--resume")
+	if !o.upgradeResume {
+		t.Fatalf("--resume not parsed: %+v", o)
+	}
+
 	o = mustParse(t, "rollback")
 	if o.action != actRollback {
 		t.Fatalf("action = %q", o.action)
@@ -259,7 +274,6 @@ func TestParseUpdateRejectsContradictions(t *testing.T) {
 	cases := [][]string{
 		{"update", "--check", "--client"},
 		{"update", "--to", "0.3.25"},
-		{"update", "--rollback"},
 		{"update", "--client", "--to", "0.3"},
 		{"update", "--client", "--to"},
 		{"update", "0.3.25"},

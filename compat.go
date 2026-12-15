@@ -40,10 +40,12 @@ const (
 	clientStateName    = "client-state.json"
 )
 
-// compatAsset is one official archive for one platform.
+// compatAsset is one official artifact. Kind is "cli" (default when empty),
+// "gui" (desktop installer) or "server" (the server program archive).
 type compatAsset struct {
-	OS     string `json:"os"`
-	Arch   string `json:"arch"`
+	Kind   string `json:"kind,omitempty"`
+	OS     string `json:"os,omitempty"`
+	Arch   string `json:"arch,omitempty"`
 	Name   string `json:"name"`
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size,omitempty"`
@@ -80,7 +82,7 @@ type compatManifest struct {
 // launcher release supersedes it without rebuilding the launcher.
 const embeddedCompatJSON = `{
   "schema": 1,
-  "manifest_version": 1,
+  "manifest_version": 2,
   "issued_at": "2026-12-08T00:00:00Z",
   "min_launcher_version": "1.6.0",
   "clients": [
@@ -94,9 +96,24 @@ const embeddedCompatJSON = `{
       "release_tag": "v0.3.22",
       "notes": "Older official release. Only a server that reports protocol 30 accepts it.",
       "assets": [
-        {"os": "windows", "arch": "amd64", "name": "ccdt-0.3.22-windows-x64.zip", "sha256": "5a1d07cad752df7df9ab54706cb4445d84c0e690a7c5fa7861eb537b4ab9b5ca"},
-        {"os": "linux", "arch": "amd64", "name": "ccdt-0.3.22-linux-x64.tar.gz", "sha256": "5e99b5c6aed900cda4cb3cdf16cac3ead1b248301d64c4801655fb0b93cec3de"},
-        {"os": "linux", "arch": "arm64", "name": "ccdt-0.3.22-linux-arm64.tar.gz", "sha256": "2e4d9e4e8353bad60d6212f07d707765c8980d92196e16d3e2e6af2042769175"}
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.22-windows-x64.zip",
+          "sha256": "5a1d07cad752df7df9ab54706cb4445d84c0e690a7c5fa7861eb537b4ab9b5ca"
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.22-linux-x64.tar.gz",
+          "sha256": "5e99b5c6aed900cda4cb3cdf16cac3ead1b248301d64c4801655fb0b93cec3de"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.22-linux-arm64.tar.gz",
+          "sha256": "2e4d9e4e8353bad60d6212f07d707765c8980d92196e16d3e2e6af2042769175"
+        }
       ]
     },
     {
@@ -107,32 +124,106 @@ const embeddedCompatJSON = `{
       "min_launcher_version": "1.5.2",
       "release_repo": "sun168567/cc-desk-tunnel",
       "release_tag": "v0.3.25",
-      "notes": "The release the deployed server runs (protocol 32). Verified 2026-12-08 against the live /health answer.",
+      "notes": "The release the deployed server runs (protocol 32).",
       "assets": [
-        {"os": "windows", "arch": "amd64", "name": "ccdt-0.3.25-windows-x64.zip", "sha256": "c56bdca98f488719e8f92bfe19fc94f4068535e59263319e9f90b8b1d724ca59"},
-        {"os": "linux", "arch": "amd64", "name": "ccdt-0.3.25-linux-x64.tar.gz", "sha256": "4b5ad0ef52fe23bf04b5097477c0e412c86ab8a24e1f0f12534be3c010b494ba"},
-        {"os": "linux", "arch": "arm64", "name": "ccdt-0.3.25-linux-arm64.tar.gz", "sha256": "976f8dbdb6a4b8d5ff407ffba2ab731c021d1ab6068246e222e3dff00a82ffe2"}
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.25-windows-x64.zip",
+          "sha256": "c56bdca98f488719e8f92bfe19fc94f4068535e59263319e9f90b8b1d724ca59"
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.25-linux-x64.tar.gz",
+          "sha256": "4b5ad0ef52fe23bf04b5097477c0e412c86ab8a24e1f0f12534be3c010b494ba"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.25-linux-arm64.tar.gz",
+          "sha256": "976f8dbdb6a4b8d5ff407ffba2ab731c021d1ab6068246e222e3dff00a82ffe2"
+        },
+        {
+          "kind": "gui",
+          "os": "windows",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-Setup-0.3.25-x64.exe",
+          "sha256": "9f3cad0c46eed3ada370bc8e1c7f1dcefdd774fcce6fdfbb6a576db10b0203c0"
+        },
+        {
+          "kind": "gui",
+          "os": "linux",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-0.3.25-linux-amd64.deb",
+          "sha256": "095f3d2eac5fe90c7891760957aee34800aaead94b1abbbd104c44565445e755"
+        },
+        {
+          "kind": "server",
+          "name": "cc-desk-tunnel-server-0.3.25.tar.gz",
+          "sha256": "63da146703dfa4d79b7a2450b48fcf503cfdcd0832b4c1bc1b1c5960c8e59482"
+        }
       ]
     },
     {
       "version": "0.3.27",
       "protocol": 33,
       "tested": false,
-      "approved": false,
-      "min_launcher_version": "1.6.0",
+      "approved": true,
+      "min_launcher_version": "1.6.2",
       "release_repo": "sun168567/cc-desk-tunnel",
       "release_tag": "v0.3.27",
-      "notes": "Official 0.3.27 raises the wire protocol to 33. The deployed server speaks 32, so a 0.3.27 client is refused by the handshake until the SERVER is upgraded. Digests taken from the official v0.3.27 release metadata; the archives were not installed on any production machine.",
+      "notes": "Official 0.3.27 raises the wire protocol to 33. All components must move together. Artifacts verified against the official SHA256SUMS; a runtime handshake with a protocol-33 server is only possible during the coordinated upgrade, so the manifest keeps tested=false until that maintenance window confirms it.",
       "known_issues": [
-        "protocol 33: needs a 0.3.27 server; a 0.3.27 client cannot talk to a protocol-32 server",
-        "server upgrade is a separate, explicitly approved operation; this launcher never upgrades the VPS",
-        "not yet validated end to end against this deployment"
+        "protocol 33: a 0.3.27 client cannot talk to a 0.3.25 server and vice versa",
+        "the runtime handshake is confirmed only in the coordinated upgrade window",
+        "server upgrade needs an explicitly authorized admin SSH session (never the ccd-tunnel account)"
       ],
-      "upgrade_requirement": "Upgrade the server to 0.3.27 (protocol 33) first, then every Windows/Ubuntu client; all of them must move together.",
+      "upgrade_requirement": "Upgrade the server first (official manage.sh upgrade --from), verify /health protocolVersion 33, then every client; keep the 0.3.25 server archive and a data backup for rollback.",
       "assets": [
-        {"os": "windows", "arch": "amd64", "name": "ccdt-0.3.27-windows-x64.zip", "sha256": "a04036edb2ca8e34b2296d465a4f264f2b6dfc99e67b2508cc14b948915a85a2", "size": 147566247},
-        {"os": "linux", "arch": "amd64", "name": "ccdt-0.3.27-linux-x64.tar.gz", "sha256": "21d97ff2f9109a43c1700f5f64f2919b3cff9f4abf3d19f0a0db36a9848db96c", "size": 45778881},
-        {"os": "linux", "arch": "arm64", "name": "ccdt-0.3.27-linux-arm64.tar.gz", "sha256": "769e295f1a13c312d0561552db5a57c0a882b6b19d48d73d28950113d6820cf9", "size": 45468013}
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.27-windows-x64.zip",
+          "sha256": "a04036edb2ca8e34b2296d465a4f264f2b6dfc99e67b2508cc14b948915a85a2",
+          "size": 147566247
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.27-linux-x64.tar.gz",
+          "sha256": "21d97ff2f9109a43c1700f5f64f2919b3cff9f4abf3d19f0a0db36a9848db96c",
+          "size": 45778881
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.27-linux-arm64.tar.gz",
+          "sha256": "769e295f1a13c312d0561552db5a57c0a882b6b19d48d73d28950113d6820cf9",
+          "size": 45468013
+        },
+        {
+          "kind": "gui",
+          "os": "windows",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-Setup-0.3.27-x64.exe",
+          "sha256": "db7f01f545675229e90893bdd12b2ee2ef27330fcc5303de954b586416b71077",
+          "size": 226192930
+        },
+        {
+          "kind": "gui",
+          "os": "linux",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-0.3.27-linux-amd64.deb",
+          "sha256": "40396010096f26ede36472ffade5e6d3f54ff348291059d58441780fd69ae7ff",
+          "size": 135096024
+        },
+        {
+          "kind": "server",
+          "name": "cc-desk-tunnel-server-0.3.27.tar.gz",
+          "sha256": "2b6355666fd6de9c5bfef2505ef01bbdd814758e1022c77f5a02fb38651d1c0a",
+          "size": 2793440
+        }
       ]
     }
   ]
@@ -203,8 +294,20 @@ func validateCompat(m *compatManifest) error {
 			if len(a.SHA256) != 64 || !isHex(a.SHA256) {
 				return fmt.Errorf("compatibility manifest has no full SHA256 for %s (%s/%s)", a.Name, a.OS, a.Arch)
 			}
-			if a.OS != "windows" && a.OS != "linux" {
-				return fmt.Errorf("compatibility manifest lists an unsupported platform %s", a.OS)
+			switch a.Kind {
+			case "", "cli", "gui":
+				if a.OS != "windows" && a.OS != "linux" {
+					return fmt.Errorf("compatibility manifest lists an unsupported platform %s", a.OS)
+				}
+				if a.Arch != "amd64" && a.Arch != "arm64" {
+					return fmt.Errorf("compatibility manifest lists an unsupported architecture %s", a.Arch)
+				}
+			case "server":
+				if a.OS != "" || a.Arch != "" {
+					return fmt.Errorf("compatibility manifest server artifact %s must not name a platform", a.Name)
+				}
+			default:
+				return fmt.Errorf("compatibility manifest has an unknown artifact kind %q", a.Kind)
 			}
 		}
 	}
@@ -221,12 +324,35 @@ func (m *compatManifest) client(version string) (compatClient, bool) {
 }
 
 func (c compatClient) assetFor(goos, goarch string) (compatAsset, bool) {
+	return c.assetForKind("cli", goos, goarch)
+}
+
+func (c compatClient) assetForKind(kind, goos, goarch string) (compatAsset, bool) {
 	for _, a := range c.Assets {
+		k := a.Kind
+		if k == "" {
+			k = "cli"
+		}
+		if k != kind {
+			continue
+		}
+		if kind == "server" {
+			return a, true
+		}
 		if a.OS == goos && a.Arch == goarch {
 			return a, true
 		}
 	}
 	return compatAsset{}, false
+}
+
+// guiAssetFor returns the desktop installer for a platform.
+func (c compatClient) guiAssetFor(goos, goarch string) (compatAsset, bool) {
+	return c.assetForKind("gui", goos, goarch)
+}
+
+func (c compatClient) serverAsset() (compatAsset, bool) {
+	return c.assetForKind("server", "", "")
 }
 
 // loadCompat returns the manifest in force: the cached signed copy when it is
@@ -266,7 +392,7 @@ func loadCompat() (*compatManifest, string) {
 // Ed25519 key as SHA256SUMS, so the mirror cannot alter it. Failures never
 // remove a working manifest.
 func refreshCompat(cfg *Config) (*compatManifest, string, error) {
-	rel, warnings, err := checkLatestRelease(cfg)
+	rel, warnings, err := latestCompatRelease(cfg)
 	if err != nil {
 		return nil, "", err
 	}
@@ -463,6 +589,14 @@ func guiCcdtCandidates() []string {
 // officialArchiveURL builds the download URL from the manifest, not from a
 // redirect or a mirror: repository and tag are validated, the name is a plain
 // file name.
+func officialAssetURL(c compatClient, name string) (string, error) {
+	a, ok := assetByName(c, name)
+	if !ok {
+		return "", fmt.Errorf("official %s does not publish %s", c.Version, name)
+	}
+	return officialArchiveURL(c, a)
+}
+
 func officialArchiveURL(c compatClient, a compatAsset) (string, error) {
 	if c.ReleaseRepo != defaultRepo {
 		return "", fmt.Errorf("release repository %q is not the official one", c.ReleaseRepo)
@@ -586,10 +720,16 @@ func runClientUpdate(cfg *Config, log *Logger, opts *options) int {
 	}
 
 	// Already correct? Then do not touch the installation.
-	if ic.CLIVer == target.Version && (ic.GUIVer == "" || ic.GUIVer == target.Version) {
+	shared := cliSharedWithGUI(ic)
+	needCLI := !shared && ic.CLIVer != target.Version
+	needGUI := ic.GUIVer != "" && ic.GUIVer != target.Version
+	if !needCLI && !needGUI {
 		outf("[+] official %s is already installed — nothing to do.\n", target.Version)
 		pinClientVersion(cfg, target.Version)
 		return 0
+	}
+	if shared {
+		outf("[i] the CLI is the desktop client's own ccdt (%s); the desktop package is upgraded instead of installing a second copy\n", ic.CLIPath)
 	}
 	if ic.CLIVer != "" {
 		if cmp, ok := compareVersions(ic.CLIVer, target.Version); ok {
@@ -602,17 +742,7 @@ func runClientUpdate(cfg *Config, log *Logger, opts *options) int {
 		}
 	}
 
-	outln("[4/5] download and verify the official artifact")
-	asset, ok := target.assetFor(runtime.GOOS, runtime.GOARCH)
-	if !ok {
-		outf("[!] the manifest has no official artifact for %s/%s\n", runtime.GOOS, runtime.GOARCH)
-		return 1
-	}
-	url, err := officialArchiveURL(target, asset)
-	if err != nil {
-		outf("[!] %v\n", err)
-		return 1
-	}
+	outln("[4/5] download and verify the official artifacts")
 	dir, err := ensureStateDir()
 	if err != nil {
 		outf("[!] %v\n", err)
@@ -624,40 +754,87 @@ func runClientUpdate(cfg *Config, log *Logger, opts *options) int {
 		return 1
 	}
 	defer os.RemoveAll(tmpDir)
-	archive := filepath.Join(tmpDir, asset.Name)
-	outf("    %s\n", url)
-	size, gotSHA, err := downloadToFile(url, archive, maxReleaseDownloadBytes)
-	if err != nil {
-		outf("[!] %v\n    nothing was installed\n", err)
-		return 1
+	fetch := func(a compatAsset) (string, error) {
+		url, err := officialArchiveURL(target, a)
+		if err != nil {
+			return "", err
+		}
+		outf("    %s\n", url)
+		dst := filepath.Join(tmpDir, a.Name)
+		size, gotSHA, err := downloadToFile(url, dst, maxReleaseDownloadBytes)
+		if err != nil {
+			return "", err
+		}
+		if a.Size > 0 && size != a.Size {
+			return "", fmt.Errorf("downloaded %d bytes, the manifest lists %d — ABORTED", size, a.Size)
+		}
+		if !strings.EqualFold(gotSHA, a.SHA256) {
+			return "", fmt.Errorf("SHA256 mismatch for %s: got %s, manifest says %s — ABORTED", a.Name, gotSHA, a.SHA256)
+		}
+		outf("[+] SHA256 verified: %s (%d bytes)\n", gotSHA, size)
+		return dst, nil
 	}
-	if asset.Size > 0 && size != asset.Size {
-		outf("[!] downloaded %d bytes, the manifest lists %d — ABORTED\n", size, asset.Size)
-		return 1
+	guiPath := ""
+	if needGUI {
+		a, ok := target.guiAssetFor(runtime.GOOS, runtime.GOARCH)
+		if !ok {
+			outf("[!] the manifest has no desktop installer for %s/%s\n", runtime.GOOS, runtime.GOARCH)
+			return 1
+		}
+		if guiPath, err = fetch(a); err != nil {
+			outf("[!] %v\n    nothing was installed\n", err)
+			return 1
+		}
 	}
-	if !strings.EqualFold(gotSHA, asset.SHA256) {
-		outf("[!] SHA256 mismatch: got %s, manifest says %s — ABORTED\n", gotSHA, asset.SHA256)
-		return 1
+	cliPath := ""
+	if needCLI {
+		a, ok := target.assetFor(runtime.GOOS, runtime.GOARCH)
+		if !ok {
+			outf("[!] the manifest has no official artifact for %s/%s\n", runtime.GOOS, runtime.GOARCH)
+			return 1
+		}
+		if cliPath, err = fetch(a); err != nil {
+			outf("[!] %v\n    nothing was installed\n", err)
+			return 1
+		}
 	}
-	outf("[+] SHA256 verified: %s (%d bytes)\n", gotSHA, size)
 
-	outln("[5/5] install (the official installer inside the official archive)")
+	outln("[5/5] install (the official installers)")
 	previous := ic.CLIVer
-	if err := installOfficialArchiveFunc(archive); err != nil {
-		outf("[!] the official installer failed: %v\n", err)
-		outln("    the previous installation is left in place; nothing was pinned")
-		return 1
+	if needGUI {
+		outf("[*] installing the official desktop client %s (it carries its own ccdt)\n", target.Version)
+		if err := installGUIFunc(guiPath); err != nil {
+			outf("[!] the desktop installer failed: %v\n", err)
+			outln("    the previous installation is left in place; nothing was pinned")
+			return 1
+		}
+		afterGUI := detectClientsFunc()
+		if afterGUI.GUIVer != "" && afterGUI.GUIVer != target.Version {
+			outf("[!] after installation the desktop client carries ccdt %s, expected %s\n", afterGUI.GUIVer, target.Version)
+			return 1
+		}
+		if cliSharedWithGUI(afterGUI) || afterGUI.CLIVer == target.Version {
+			needCLI = false
+		}
+	}
+	if needCLI {
+		if err := installOfficialArchiveFunc(cliPath); err != nil {
+			outf("[!] the official installer failed: %v\n", err)
+			outln("    the previous installation is left in place; nothing was pinned")
+			return 1
+		}
 	}
 	after := detectClientsFunc()
-	if after.CLIVer != target.Version {
+	if after.CLIVer != "" && after.CLIVer != target.Version && !cliSharedWithGUI(after) {
 		outf("[!] after installation ccdt reports %s, expected %s\n", orUnknownVersion(after.CLIVer), target.Version)
 		outln("    run `ccd update --client --to <version>` to reinstall a known version; the login state is untouched")
 		return 1
 	}
-	outf("[+] official ccdt %s installed and verified (%s)\n", after.CLIVer, after.CLIPath)
 	if after.GUIVer != "" && after.GUIVer != target.Version {
-		outf("[i] the desktop client still carries ccdt %s; upgrade the desktop app itself when you approve that step\n", after.GUIVer)
+		outf("[!] the desktop client still carries ccdt %s, expected %s\n", after.GUIVer, target.Version)
+		return 1
 	}
+	outf("[+] official %s installed and verified (ccdt %s, GUI %s)\n", target.Version, orUnknownVersion(after.CLIVer), orUnknownVersion(after.GUIVer))
 	pinClientVersion(cfg, target.Version)
 	saveClientState(clientState{
 		InstalledVersion: target.Version,
@@ -665,7 +842,7 @@ func runClientUpdate(cfg *Config, log *Logger, opts *options) int {
 		Protocol:         target.Protocol,
 		InstalledAt:      nowFunc().UTC().Format(time.RFC3339),
 	})
-	outln("[i] login state, saved connections and GUI settings were not touched (the official installer only replaces program files)")
+	outln("[i] login state, saved connections and GUI settings were not touched (the official installers only replace program files)")
 	outln("[i] rollback: ccd update --client --rollback  (only to a version that speaks the same server protocol)")
 	log.logf("official client updated %s -> %s (protocol %d)", previous, target.Version, target.Protocol)
 	return 0

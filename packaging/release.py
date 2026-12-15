@@ -211,10 +211,14 @@ def validate_compat(m: dict) -> None:
         if not assets:
             raise ReleaseError(f"compat.json 的 {ver} 没有产物")
         for a in assets:
-            if a.get("os") not in ("windows", "linux"):
-                raise ReleaseError(f"compat.json 的 {ver} 含不支持的系统 {a.get('os')!r}")
-            if a.get("arch") not in ("amd64", "arm64"):
-                raise ReleaseError(f"compat.json 的 {ver} 含不支持的架构 {a.get('arch')!r}")
+            kind = a.get("kind") or "cli"
+            if kind not in ("cli", "gui", "server"):
+                raise ReleaseError(f"compat.json 的 {ver} 含未知产物类型 {kind!r}")
+            if kind != "server":
+                if a.get("os") not in ("windows", "linux"):
+                    raise ReleaseError(f"compat.json 的 {ver} 含不支持的系统 {a.get('os')!r}")
+                if a.get("arch") not in ("amd64", "arm64"):
+                    raise ReleaseError(f"compat.json 的 {ver} 含不支持的架构 {a.get('arch')!r}")
             if not re.fullmatch(r"[0-9a-f]{64}", a.get("sha256", "")):
                 raise ReleaseError(f"compat.json 的 {ver} 产物 {a.get('name')} 缺少完整 SHA256")
 

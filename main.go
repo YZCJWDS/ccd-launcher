@@ -57,7 +57,7 @@ const (
 // appVersion is a variable (not a constant) so a test or a release build can
 // stamp it with -ldflags "-X main.appVersion=x.y.z"; the packaging script reads
 // the value from this declaration.
-var appVersion = "1.6.1"
+var appVersion = "1.6.2"
 
 type Config struct {
 	SSHMode         string `json:"ssh_mode"` // "ssh" | "direct"
@@ -219,6 +219,12 @@ func main() {
 			cfg = defaultConfig()
 		}
 		switch {
+		case opts.upgradeAll:
+			os.Exit(runUpgradeAll(cfg, log, opts))
+		case opts.upgradeResume:
+			os.Exit(runUpgradeResume(cfg, log, opts))
+		case opts.upgradeRollback:
+			os.Exit(runUpgradeRollback(cfg, log, opts))
 		case opts.clientUpdate:
 			os.Exit(runClientUpdate(cfg, log, opts))
 		case opts.updateCheck:

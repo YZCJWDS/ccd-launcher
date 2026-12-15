@@ -38,10 +38,14 @@ type options struct {
 	subArgs     []string // arguments that belong to the ccdt subcommand
 	passthrough []string // arguments after "--"
 
-	updateCheck    bool   // update --check: look only, change nothing
-	clientUpdate   bool   // update --client: official client only
-	clientTo       string // update --client --to x.y.z: explicit version
-	clientRollback bool   // update --client --rollback
+	updateCheck     bool   // update --check: look only, change nothing
+	clientUpdate    bool   // update --client: official client only
+	clientTo        string // update --client/--all --to x.y.z: explicit version
+	clientRollback  bool   // update --client --rollback
+	upgradeAll      bool   // update --all: server + GUI + CLI
+	upgradeResume   bool   // update --resume: continue the saved plan
+	upgradePlan     bool   // update --plan: print the coordinated plan only
+	upgradeRollback bool   // update --rollback: undo the last coordinated upgrade
 }
 
 func (o *options) ccdtArgs() []string {
@@ -154,6 +158,13 @@ func parseArgs(argv []string) (*options, error) {
 				name = name[:eq]
 				hasValue = true
 			}
+			if sub == "update" && name == "all" {
+				if hasValue {
+					return nil, fmt.Errorf("flag --all does not take a value")
+				}
+				opts.upgradeAll = true
+				continue
+			}
 			switch name {
 			case "p":
 				if projectSeen {
@@ -226,7 +237,19 @@ func parseArgs(argv []string) (*options, error) {
 					if hasValue {
 						return nil, fmt.Errorf("flag --rollback does not take a value")
 					}
-					opts.clientRollback = true
+					opts.upgradeRollback = true
+					continue
+				case "resume":
+					if hasValue {
+						return nil, fmt.Errorf("flag --resume does not take a value")
+					}
+					opts.upgradeResume = true
+					continue
+				case "plan":
+					if hasValue {
+						return nil, fmt.Errorf("flag --plan does not take a value")
+					}
+					opts.upgradePlan = true
 					continue
 				case "to":
 					if hasValue {
@@ -293,14 +316,24 @@ func parseArgs(argv []string) (*options, error) {
 	}
 
 	if opts.action == actUpdate {
-		if opts.clientTo != "" && !opts.clientUpdate {
-			return nil, fmt.Errorf("--to is only valid with `ccd update --client`")
+		if opts.clientTo != "" && !opts.clientUpdate && !opts.upgradeAll && !opts.upgradePlan {
+			return nil, fmt.Errorf("--to is only valid with `ccd update --client` or `ccd update --all`")
 		}
-		if opts.clientRollback && !opts.clientUpdate {
-			return nil, fmt.Errorf("--rollback is only valid with `ccd update --client`")
+		if opts.upgradeRollback && opts.clientUpdate {
+			opts.clientRollback = true
+			opts.upgradeRollback = false
 		}
-		if opts.updateCheck && (opts.clientUpdate || opts.clientRollback) {
-			return nil, fmt.Errorf("--check only looks for a launcher update; it cannot be combined with --client")
+		if opts.upgradeAll && opts.clientUpdate {
+			return nil, fmt.Errorf("--all and --client are different upgrades; pick one")
+		}
+		if opts.upgradeResume && (opts.upgradeAll || opts.clientUpdate || opts.updateCheck || opts.upgradePlan) {
+			return nil, fmt.Errorf("--resume continues the saved plan; it takes no other update flag")
+		}
+		if opts.upgradePlan && (opts.upgradeResume || opts.clientUpdate || opts.updateCheck) {
+			return nil, fmt.Errorf("--plan only prints the coordinated plan")
+		}
+		if opts.updateCheck && (opts.clientUpdate || opts.clientRollback || opts.upgradeAll) {
+			return nil, fmt.Errorf("--check only looks for a launcher update; it cannot be combined with a component upgrade")
 		}
 		if opts.clientTo != "" {
 			if _, ok := parseVersion(opts.clientTo); !ok {
@@ -421,7 +454,7 @@ management:
   ccd -install-ccdt        install/repair ccdt via the OFFICIAL installer (SHA256 verified, version pinned)
   ccd -login               run the official ` + "`ccdt login`" + ` (you type the token)
 
-updates (v1.6.1):
+updates (v1.6.2):
   ccd update --check       ask GitHub Releases whether a newer launcher exists (changes nothing)
   ccd update               install the newer launcher (Ed25519-signed, SHA256 verified, health checked)
   ccd rollback             restore the launcher binary kept by the last ` + "`ccd update`" + `
@@ -430,6 +463,12 @@ updates (v1.6.1):
                            install one specific approved official version (the only downgrade path)
   ccd update --client --rollback
                            reinstall the official client version replaced by the last client update
+  ccd update --all         coordinated upgrade: server (official mechanism), then GUI/CLI
+  ccd update --all --to <x.y.z>
+                           the same, for one explicit approved official version
+  ccd update --plan        print the coordinated plan, change nothing
+  ccd update --resume      continue a saved plan after a network drop or a closed terminal
+  ccd update --rollback    undo the last coordinated upgrade (server + clients)
 
   Gitee is the preferred update source; a GitHub mirror is used as a fallback
   once "launcher_repo" is configured ("update_source" picks the first one).

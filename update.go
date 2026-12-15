@@ -39,7 +39,7 @@ const (
 	updateLockName  = "update.lock"
 
 	defaultUpdateCheckHours = 24
-	maxReleaseDownloadBytes = 256 << 20
+	maxReleaseDownloadBytes = 512 << 20
 	updateLockMaxAge        = 30 * time.Minute
 )
 
