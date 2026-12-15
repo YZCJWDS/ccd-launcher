@@ -205,13 +205,17 @@ func assetNameFor(goos, goarch, ver string) (string, error) {
 // ---------- download ----------
 
 func downloadToFile(url, dst string, maxBytes int64) (int64, string, error) {
+	return downloadToFileContext(context.Background(), url, dst, maxBytes)
+}
+
+func downloadToFileContext(ctx context.Context, url, dst string, maxBytes int64) (int64, string, error) {
 	if !strings.HasPrefix(url, "https://") {
 		return 0, "", fmt.Errorf("refusing a non-HTTPS download URL: %s", url)
 	}
 	if u, err := neturl.Parse(url); err != nil || !downloadHostAllowedFunc(u.Hostname()) {
 		return 0, "", fmt.Errorf("refusing a download from an unexpected host: %s", url)
 	}
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, "", err
 	}
@@ -249,6 +253,10 @@ func downloadToFile(url, dst string, maxBytes int64) (int64, string, error) {
 }
 
 func fetchReleaseBytes(rel *ghRelease, name string, maxBytes int64) ([]byte, error) {
+	return fetchReleaseBytesContext(context.Background(), rel, name, maxBytes)
+}
+
+func fetchReleaseBytesContext(ctx context.Context, rel *ghRelease, name string, maxBytes int64) ([]byte, error) {
 	a, ok := rel.asset(name)
 	if !ok {
 		return nil, fmt.Errorf("release %s does not publish %s", rel.TagName, name)
@@ -264,7 +272,7 @@ func fetchReleaseBytes(rel *ghRelease, name string, maxBytes int64) ([]byte, err
 	tmpName := tmp.Name()
 	_ = tmp.Close()
 	defer os.Remove(tmpName)
-	if _, _, err := downloadToFile(a.BrowserDownloadURL, tmpName, maxBytes); err != nil {
+	if _, _, err := downloadToFileContext(ctx, a.BrowserDownloadURL, tmpName, maxBytes); err != nil {
 		return nil, err
 	}
 	return os.ReadFile(tmpName)

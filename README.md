@@ -2,9 +2,9 @@
 
 **[简体中文](README.zh-CN.md) | English**
 
-**v1.6.3 released on 2026-12-15:** [Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.3) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.3).
-The tag and signed `BUILD_COMMIT` identify `d03eab0151be278a589c0792b33694cc06dcebfa`.
-Later documentation on `main` is not part of that build. Release does not imply deployment or production acceptance.
+**v1.6.5**: [Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.5) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.5). The signed `BUILD_COMMIT` identifies the exact tagged build. Release does not imply deployment.
+
+For an existing v1.6.2 installation, check that `ccd update --check` offers v1.6.5, then run `ccd update` when no CCD session is active. Verify with `ccd -version` and `ccd -v`. No intermediate version, client installation or new login is needed.
 
 **Updating is optional.** Normal startup only checks and notifies. Use `ccd update --check` to check without installing. Run `ccd update` only when you choose to replace the launcher. Neither normal startup nor a launcher update upgrades or downgrades the official client.
 
@@ -148,11 +148,13 @@ server release. An unknown protocol is reported explicitly and nothing is
 installed. A version that matches the protocol but is not both tested and
 approved is named but not installed.
 
-The v1.6.3 release includes manifest v3, not a new standalone `compat-*` release.
-v1.6.2 reads it directly. v1.6.1 does not recognize server-only assets and
-falls back to its built-in manifest. Both launchers still start an installed
-0.3.25 or 0.3.27 with a matching server protocol. Approval governs installation,
-not startup. Protocol and endpoint checks still apply.
+Manifest v4 ships both embedded and as `compat-2026.12.15`. Installed clients
+0.3.27, 0.3.28, 0.3.29 and 0.3.30 speak 33, 34, 35 and 36 respectively.
+Recognition does not authorize installation. A newer verified cache takes
+precedence; the built-in record wins ties. Missing exact versions trigger a
+bounded independent manifest lookup on configured mirrors. Failure to establish
+an exact mapping reports `unknown` and stops launch. Neither an unknown nor a
+mismatched protocol is accepted. The GUI checks its own bundled client.
 
 ## Release process
 
@@ -161,9 +163,8 @@ version tag at that commit. Never move a published tag. Tags do not publish:
 the workflow has read-only permissions and does not load any signing key.
 
 ```bash
-python -B packaging/release.py build --version 1.6.3
-python -B packaging/release.py verify --dir release-1.6.3
-python -B packaging/publish_release.py --version 1.6.3 --preflight-only
+python -B packaging/release.py verify --dir release-1.6.5
+python -B packaging/publish_release.py --version 1.6.5 --preflight-only
 ```
 
 The builder requires a clean tree and matching tag, compiles in a fresh
@@ -174,7 +175,7 @@ both public `main` branches must contain the commit and both tags must peel to i
 Only `--publish` uploads the single staged set to both mirrors. `--verify-only`
 checks the public source refs, downloads all attachments and verifies signatures
 and byte identity without uploading. Any failure stops verification. The same
-requirements apply to `publish_compat.py --version 1.6.3 --tag compat-YYYY.MM.DD`.
+requirements apply to `publish_compat.py --version 1.6.5 --tag compat-2026.12.15`.
 
 ## Repository layout
 

@@ -2,7 +2,9 @@
 
 **简体中文 | [English](README.md)**
 
-**v1.6.3 已于 2026-12-15 正式发布**：[Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.3) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.3)。两端标签与签名覆盖的 `BUILD_COMMIT` 对应 `d03eab0151be278a589c0792b33694cc06dcebfa`。`main` 后续文档不属于构建输入。发布不代表生产安装或验收。
+**v1.6.5**：[Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.5) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.5)。签名覆盖的 `BUILD_COMMIT` 对应版本标签。发布不代表生产安装或验收。
+
+Ubuntu v1.6.2 可直接升级：`ccd update --check` 确认目标 v1.6.5，在没有活动 CCD 会话时执行 `ccd update`，再用 `ccd -version` 和 `ccd -v` 核对。无需中间版本、重装官方组件或重新登录。保留原有 GUI 与 CLI 的链接。
 
 **更新自愿。** 普通启动只检查和提示，`ccd update --check` 只检查，不安装。决定替换启动器时再执行 `ccd update`。这些操作不会升级或降级官方客户端。v1.6.2 的 `update --plan` 可能触发自更新，不能用来预览。
 
@@ -83,9 +85,9 @@ cp -n packaging/deploy.local.env.example packaging/deploy.local.env   # 仅首�
 * 是否经过测试，以及是否已**批准**使用；
 * 所需的最低启动器版本、已知问题和升级要求。
 
-v1.6.3 内置 `packaging/compat.json`，刷新时优先查找独立的 `compat-*` 发布，缺少该通道时才查找启动器发行版。每次加载缓存清单时都会重新验证签名；篡改后的缓存会被忽略，早于当前生效版本的清单会被作为回滚拒绝，过期清单也不会被接受。
+v1.6.5 内置 `packaging/compat.json`，与 `compat-2026.12.15` 的清单均为 v4。0.3.27、0.3.28、0.3.29、0.3.30 分别使用协议 33、34、35、36。每次加载缓存都会验签。仅更高版本的有效缓存优先，同版或旧版不覆盖内置清单。
 
-本次只随启动器发布清单 v3，未改变独立兼容通道。v1.6.2 可直接读取；v1.6.1 不识别服务端专用条目，遇到该缓存时会退回内置清单。批准状态限制安装，不限制已安装且协议匹配的客户端正常启动。端点、指纹和协议检查仍然生效。
+启动时无法精确识别客户端版本，才限时查询独立签名清单，比较两端已验签的清单版本号。无法确认时报告 `unknown` 并停止；协议不匹配时也停止。GUI 按自身内置客户端核验。安装审批不影响已安装且协议匹配的客户端启动。端点与指纹校验保持启用。
 
 `/health` 只报告协议编号。多个官方版本可能使用相同协议，因此启动器会按协议选择版本，不会猜测服务器的确切版本。遇到未知协议时会明确报告，且不会安装任何内容。若某个版本协议匹配，但没有同时通过测试并获准使用，启动器只会指出该版本，不会安装它。
 
@@ -93,10 +95,11 @@ v1.6.3 内置 `packaging/compat.json`，刷新时优先查找独立的 `compat-*
 
 新版本须先提交全部源码并创建准确指向该提交的新标签，再从干净检出构建，用原密钥签名。禁止移动已发布标签或覆盖旧产物。标签触发的工作流仅执行只读测试。两端公开 `main` 必须包含构建提交，标签必须解析为该提交。默认仅本地预检，另获批准后才用 `--publish` 同批上传。
 
-核验现有发行版时，在干净的 `v1.6.3` 标签检出中执行（`--dir` 指向原签名目录）：
+核验现有发行版时，在干净的 `v1.6.5` 标签检出中执行（`--dir` 指向原签名目录）：
 
 ```bash
-python -B packaging/publish_release.py --version 1.6.3 --dir /path/to/release-1.6.3 --verify-only
+python -B packaging/publish_release.py --version 1.6.5 --dir /path/to/release-1.6.5 --verify-only
+python -B packaging/publish_compat.py --version 1.6.5 --tag compat-2026.12.15 --dir /path/to/release-1.6.5 --verify-only
 ```
 
 该脚本支持幂等执行：已有的发布会被复用，缺少的附件会补充上传；上传失败会重试；最后会从**两个平台**重新下载每个附件，并与本地签名文件及另一平台的文件进行比对。Gitee 使用 `../secrets/gitee-token.txt`、`GITEE_TOKEN` 或 git 凭据助手提供令牌；GitHub 使用官方的 `gh auth login` 会话。脚本不会打印任何令牌。

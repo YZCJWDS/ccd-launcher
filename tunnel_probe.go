@@ -182,7 +182,8 @@ var protocolForRelease = map[string]int{
 	"0.2.12": 15, "0.3.0": 16, "0.3.2": 17, "0.3.3": 18, "0.3.5": 19,
 	"0.3.6": 20, "0.3.7": 21, "0.3.8": 22, "0.3.10": 23, "0.3.12": 24,
 	"0.3.14": 25, "0.3.15": 26, "0.3.16": 27, "0.3.17": 28, "0.3.18": 29,
-	"0.3.22": 30, "0.3.23": 31, "0.3.25": 32,
+	"0.3.22": 30, "0.3.23": 31, "0.3.25": 32, "0.3.26": 33,
+	"0.3.28": 34, "0.3.29": 35, "0.3.30": 36,
 }
 
 // compareVersions compares two plain x.y.z version strings. ok is false when
@@ -229,21 +230,16 @@ func protocolIntroducedBy(version string) (int, bool) {
 	return 0, false
 }
 
-// protocolSpokenBy returns the protocol number a release actually speaks: the
-// newest entry in the official history that is not newer than the release
-// (0.3.24, for example, speaks the 31 that 0.3.23 introduced).
+// Only exact historical records are evidence. A missing version may have
+// changed the protocol even if the local history has not been updated yet.
 func protocolSpokenBy(version string) (int, bool) {
-	best, found := 0, false
-	for rel, proto := range protocolForRelease {
-		cmp, ok := compareVersions(rel, version)
-		if !ok || cmp > 0 {
-			continue
-		}
-		if !found || proto > best {
-			best, found = proto, true
-		}
+	switch version {
+	case "0.3.24":
+		return 31, true
+	case "0.3.27":
+		return 33, true
 	}
-	return best, found
+	return protocolIntroducedBy(version)
 }
 
 // highestKnownProtocol is the newest protocol number this launcher knows.

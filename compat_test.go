@@ -24,7 +24,7 @@ func TestEmbeddedManifestIsValidAndCoversTheDeployment(t *testing.T) {
 	if m.ManifestVersion < 1 {
 		t.Fatal("the built-in manifest needs a version")
 	}
-	for _, proto := range []int{30, 32, 33} {
+	for _, proto := range []int{30, 32, 33, 34, 35, 36} {
 		if _, _, err := selectClientForProtocol(m, proto); err != nil && !strings.Contains(err.Error(), "not tested") && !strings.Contains(err.Error(), "not approved") {
 			t.Fatalf("protocol %d should be known: %v", proto, err)
 		}
@@ -149,7 +149,7 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 3 {
+	if note == "" || got.ManifestVersion != 4 {
 		t.Fatalf("a tampered cache must fall back to the built-in manifest: v%d note=%q", got.ManifestVersion, note)
 	}
 
@@ -162,7 +162,7 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 3 {
+	if note == "" || got.ManifestVersion != 4 {
 		t.Fatalf("a foreign signature must be refused: v%d note=%q", got.ManifestVersion, note)
 	}
 }
@@ -171,8 +171,8 @@ func TestLoadCompatIgnoresAnOlderCachedManifest(t *testing.T) {
 	testHome(t)
 	priv := newTestSigner(t)
 	m, _ := embeddedCompat()
-	m.ManifestVersion = 0 // invalid, but also older
-	m.ManifestVersion = 1
+	m.ManifestVersion = 3
+	m.Clients = m.Clients[:3]
 	body, _ := json.Marshal(m)
 	if err := os.MkdirAll(stateDir(), 0o700); err != nil {
 		t.Fatal(err)
@@ -183,8 +183,11 @@ func TestLoadCompatIgnoresAnOlderCachedManifest(t *testing.T) {
 	if err := os.WriteFile(statePath(compatCacheSigName), signBytes(priv, body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := loadCompat(); got.ManifestVersion != 3 {
+	if got, _ := loadCompat(); got.ManifestVersion != 4 {
 		t.Fatalf("got v%d", got.ManifestVersion)
+	}
+	if p, ok := clientProtocol("0.3.30"); !ok || p != 36 {
+		t.Fatalf("older cache hid 0.3.30: %d", p)
 	}
 }
 
@@ -192,7 +195,7 @@ func TestRefreshCompatVerifiesSignatureExpiryAndRollback(t *testing.T) {
 	testHome(t)
 	priv := newTestSigner(t)
 	m, _ := embeddedCompat()
-	m.ManifestVersion = 3
+	m.ManifestVersion = 5
 	body, _ := json.Marshal(m)
 	f := newFakeGiteeRelease(t, "v9.9.9", map[string][]byte{
 		compatCacheName:    body,
@@ -204,14 +207,14 @@ func TestRefreshCompatVerifiesSignatureExpiryAndRollback(t *testing.T) {
 	if err != nil || note != "" {
 		t.Fatalf("refresh failed: %v %s", err, note)
 	}
-	if got.ManifestVersion != 3 {
+	if got.ManifestVersion != 5 {
 		t.Fatalf("got v%d", got.ManifestVersion)
 	}
 	if _, err := os.Stat(compatCachePath()); err != nil {
 		t.Fatal("the verified manifest was not cached")
 	}
 
-	// Same or older manifest version is a rollback attempt.
+	// An older manifest version is a rollback attempt.
 	m.ManifestVersion = 2
 	body2, _ := json.Marshal(m)
 	f.files[compatCacheName] = body2

@@ -57,7 +57,7 @@ const (
 // appVersion is a variable (not a constant) so a test or a release build can
 // stamp it with -ldflags "-X main.appVersion=x.y.z"; the packaging script reads
 // the value from this declaration.
-var appVersion = "1.6.3"
+var appVersion = "1.6.5"
 var buildCommit = "dev"
 
 type Config struct {
@@ -291,6 +291,11 @@ func main() {
 		releaseSessionLock()
 		os.Exit(1)
 	}
+	if ver == "" {
+		outln("[!] client protocol unknown: the installed ccdt did not report an exact version.")
+		releaseSessionLock()
+		os.Exit(1)
+	}
 	if ver != cfg.ExpectedCcdtVer {
 		if cmp, ok := compareVersions(ver, cfg.ExpectedCcdtVer); ok && cmp > 0 {
 			outf("[i] installed ccdt %s is newer than the pinned version %s.\n", ver, cfg.ExpectedCcdtVer)
@@ -324,27 +329,19 @@ func main() {
 	}
 
 	switch opts.action {
-	case actLogin:
+	case actLogin, actVerify:
 		st, h := ensureTunnelHandle(cfg)
-		if st != tsHealthy {
+		if st != tsHealthy || checkProtocol(cfg, h, ver, log) != protoEqual {
 			cleanupTunnel(cfg, h)
 			os.Exit(1)
 		}
-		code := loginOnce(cfg, ccdPath)
-		cleanupTunnel(cfg, h)
-		os.Exit(code)
-	case actVerify:
-		st, h := ensureTunnelHandle(cfg)
-		if st != tsHealthy {
+		if opts.action == actLogin {
+			code := loginOnce(cfg, ccdPath)
 			cleanupTunnel(cfg, h)
-			os.Exit(1)
+			os.Exit(code)
 		}
-		verdict := checkProtocol(cfg, h, ver, log)
 		outln("[✓] verify-only: SSH forwarding, server TLS fingerprint and /health verified; not launching ccdt.")
 		cleanupTunnel(cfg, h)
-		if verdict == protoClientOlder {
-			os.Exit(1)
-		}
 		return
 	}
 
@@ -375,8 +372,8 @@ func main() {
 		releaseSessionLock()
 		os.Exit(1)
 	}
-	if checkProtocol(cfg, h, ver, log) == protoClientOlder {
-		outln("[!] not starting the official client: it cannot speak this server's protocol.")
+	if checkProtocol(cfg, h, ver, log) != protoEqual {
+		outln("[!] not starting the official client: protocol compatibility was not verified.")
 		cleanupTunnel(cfg, h)
 		releaseSessionLock()
 		os.Exit(1)
@@ -543,7 +540,7 @@ func findCcdt() (path, version string, found bool) {
 	return "", "", false
 }
 
-var verRe = regexp.MustCompile(`(?i)ccdt\s+v?([0-9]+\.[0-9]+\.[0-9]+)`)
+var verRe = regexp.MustCompile(`(?im)^ccdt[ \t]+v?([0-9]+\.[0-9]+\.[0-9]+)(?:\s|$)`)
 
 // ccdtCommand builds the argv for the official client. It never concatenates a
 // shell string: on Windows the installed ccdt.cmd is only a shim that runs the
@@ -1161,10 +1158,14 @@ func runOnboarding(existing *Config) int {
 			return 1
 		}
 	}
-	ccdPath, _, found := findCcdtFunc()
+	ccdPath, clientVer, found := findCcdtFunc()
 	if !found {
 		cleanupTunnel(cfg, h)
 		fail("ccdt not found after install step")
+	}
+	if checkProtocol(cfg, h, clientVer, nil) != protoEqual {
+		cleanupTunnel(cfg, h)
+		return 1
 	}
 	if code := loginOnce(cfg, ccdPath); code != 0 {
 		cleanupTunnel(cfg, h)
@@ -1391,35 +1392,40 @@ const (
 	protoUnknown     protocolVerdict = iota
 	protoEqual                       // same wire protocol
 	protoClientOlder                 // client cannot talk to this server: hard stop
-	protoClientNewer                 // client may offer to upgrade the server: warn
+	protoClientNewer                 // never allow an implicit server upgrade
 )
 
 // checkProtocol compares the protocol number the server reports over /health
-// with the one the installed client speaks. The official handshake checks the
-// protocol version, not the release string, and an older client is refused by
-// a newer server, so an older client must never be started here.
+// with the installed client's exact mapping. Only an equality permits launch.
 func checkProtocol(cfg *Config, h *tunnelHandle, clientVer string, log *Logger) protocolVerdict {
-	if h == nil || h.probe.Protocol == 0 {
+	if h == nil || !h.probe.usable() || h.probe.Protocol <= 0 {
+		outln("[!] server protocol unknown: a verified TLS /health result is required.")
 		return protoUnknown
 	}
 	serverProto := h.probe.Protocol
 	clientProto, known := clientProtocol(clientVer)
+	if !known && clientVer != "" {
+		m, _, err := refreshIndependentCompat(cfg)
+		if err != nil {
+			outf("[!] signed compatibility refresh failed: %v\n", err)
+		} else if c, ok := m.client(clientVer); ok {
+			clientProto, known = c.Protocol, true
+		}
+	}
 	if !known {
-		outf("[i] server speaks protocol %d; this launcher has no protocol entry for ccdt %s (newest known %d).\n", serverProto, clientVer, highestKnownProtocol())
+		outf("[!] client protocol unknown for ccdt %s; server protocol %d. No trusted mapping; refusing to guess.\n", orUnknownVersion(clientVer), serverProto)
 		log.logf("protocol unknown: server=%d client=%s", serverProto, clientVer)
 		return protoUnknown
 	}
 	switch {
 	case serverProto > clientProto:
 		outf("[!] protocol mismatch: the server speaks protocol %d, the installed ccdt %s speaks %d.\n", serverProto, clientVer, clientProto)
-		outln("    the official handshake refuses this combination. Install the official client that matches the server:")
-		outln("      ccd update --client")
-		outln("    (it uses the signed compatibility manifest and never touches the server).")
+		outln("    refusing launch: check the installed client and server versions with your administrator.")
 		log.logf("protocol mismatch (client older): server=%d client=%s(%d)", serverProto, clientVer, clientProto)
 		return protoClientOlder
 	case serverProto < clientProto:
 		outf("[!] protocol mismatch: the server speaks protocol %d, the installed ccdt %s speaks %d.\n", serverProto, clientVer, clientProto)
-		outln("    a newer client signs in with the server's number and may offer to upgrade the SERVER — this launcher neither performs nor approves that.")
+		outln("    refusing launch: the launcher will not upgrade the server or downgrade the client.")
 		log.logf("protocol mismatch (client newer): server=%d client=%s(%d)", serverProto, clientVer, clientProto)
 		return protoClientNewer
 	default:

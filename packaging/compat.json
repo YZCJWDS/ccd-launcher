@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "manifest_version": 3,
+  "manifest_version": 4,
   "issued_at": "2026-12-15T00:00:00Z",
   "min_launcher_version": "1.6.0",
   "clients": [
@@ -141,6 +141,171 @@
           "name": "cc-desk-tunnel-server-0.3.27.tar.gz",
           "sha256": "2b6355666fd6de9c5bfef2505ef01bbdd814758e1022c77f5a02fb38651d1c0a",
           "size": 2793440
+        }
+      ]
+    },
+    {
+      "version": "0.3.28",
+      "protocol": 34,
+      "tested": false,
+      "approved": false,
+      "min_launcher_version": "1.6.5",
+      "release_repo": "sun168567/cc-desk-tunnel",
+      "release_tag": "v0.3.28",
+      "notes": "Protocol verified against the official release.json and protocol source at e2b9550394dc1c54fec7288d08afbdb3e2baa29d. Recognition only; installation not approved.",
+      "assets": [
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.28-windows-x64.zip",
+          "sha256": "d597a70a7693d8cb21afa05610bb787d9c574b9fce7fcdb62be5e709da256fbc",
+          "size": 147567939
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.28-linux-x64.tar.gz",
+          "sha256": "78c0bfc6b70a766d79195fed52f0965c5dbc295071175b5a14d1d8571598d514",
+          "size": 45784696
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.28-linux-arm64.tar.gz",
+          "sha256": "864316e1974e725d8082ba3e7a327696582f2e31c735b9732da0a1ccc2b5f851",
+          "size": 45468398
+        },
+        {
+          "kind": "gui",
+          "os": "windows",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-Setup-0.3.28-x64.exe",
+          "sha256": "6bb8a8b6b15411fc2187f14cd3e052de489456ca918df7cad40d81b7cc44fdaf",
+          "size": 226198028
+        },
+        {
+          "kind": "gui",
+          "os": "linux",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-0.3.28-linux-amd64.deb",
+          "sha256": "54b35e8a04244575f68bfa5ba7bd4124b37db749208c33e6cf62abb7426f9ec4",
+          "size": 135099264
+        },
+        {
+          "kind": "server",
+          "name": "cc-desk-tunnel-server-0.3.28.tar.gz",
+          "sha256": "ad9ae71c0ec3fd7ed3b3e8aa2af3b4f345daa3c968fd79fc9c78e3bb78186f7d",
+          "size": 2809760
+        }
+      ]
+    },
+    {
+      "version": "0.3.29",
+      "protocol": 35,
+      "tested": false,
+      "approved": false,
+      "min_launcher_version": "1.6.5",
+      "release_repo": "sun168567/cc-desk-tunnel",
+      "release_tag": "v0.3.29",
+      "notes": "Protocol verified against the official release.json and protocol source at c3aa7fc7dd8129162a58ff88ceb1d07b5916129b. Recognition only; installation not approved.",
+      "assets": [
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.29-windows-x64.zip",
+          "sha256": "597ec786b2bd8e6ce673d40b6593751f7f9a1e49cda09a5de693cd94eefa1396",
+          "size": 147595226
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.29-linux-x64.tar.gz",
+          "sha256": "fb3a2c8321453da110de88e18997d3a9caf79b823c66719450f36550517bd7c0",
+          "size": 45806948
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.29-linux-arm64.tar.gz",
+          "sha256": "e8e02d40faf5617461426db508e38fb8ebe27cdcdf58b82a264bfec2ef353ae1",
+          "size": 45496374
+        },
+        {
+          "kind": "gui",
+          "os": "windows",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-Setup-0.3.29-x64.exe",
+          "sha256": "6e24a476a208755735b544ae01b8f29a824dae84c593fde2bb411c34e8ab2bf7",
+          "size": 226646144
+        },
+        {
+          "kind": "gui",
+          "os": "linux",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-0.3.29-linux-amd64.deb",
+          "sha256": "4fcae2e4f7613ae81256efa2e887fde88ea5b6e3757b582b919422518fc38ea9",
+          "size": 136110056
+        },
+        {
+          "kind": "server",
+          "name": "cc-desk-tunnel-server-0.3.29.tar.gz",
+          "sha256": "18a70b1227840b470648f55238651a0147f44bc69540e26c1591f691dc51c16c",
+          "size": 2906555
+        }
+      ]
+    },
+    {
+      "version": "0.3.30",
+      "protocol": 36,
+      "tested": false,
+      "approved": false,
+      "min_launcher_version": "1.6.5",
+      "release_repo": "sun168567/cc-desk-tunnel",
+      "release_tag": "v0.3.30",
+      "notes": "Protocol verified against the official release.json and protocol source at e603554bc9b924ab376d0edfab230ed7b26655f2. Recognition only; installation not approved.",
+      "assets": [
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.30-windows-x64.zip",
+          "sha256": "8b896a61b529fb95b99f5a7efb7029d16ba6c1ffa3af6086f1cf20bf0219205a",
+          "size": 147617184
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.30-linux-x64.tar.gz",
+          "sha256": "5fb5da10f21f463d90ffb42611fbd4a02fd85618c102df8a6989ca44b0d65fa8",
+          "size": 45827817
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.30-linux-arm64.tar.gz",
+          "sha256": "61847cc1bfa2269af006f28e0db7487f4fc2bdd5bba378b103f0b0a08e997af5",
+          "size": 45513454
+        },
+        {
+          "kind": "gui",
+          "os": "windows",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-Setup-0.3.30-x64.exe",
+          "sha256": "b86046aeed5f8b9c4546d0b0823b4c48a55756451aaabe965ba07ef990e4d6f6",
+          "size": 226699385
+        },
+        {
+          "kind": "gui",
+          "os": "linux",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-0.3.30-linux-amd64.deb",
+          "sha256": "75f610a0f06aeee3e0f43a70c56ddf5a61a67aa4b14ccbe835dd65e918ec7500",
+          "size": 136190620
+        },
+        {
+          "kind": "server",
+          "name": "cc-desk-tunnel-server-0.3.30.tar.gz",
+          "sha256": "7f385182e899f0f74736dd04b25fef3627aa48e9366c7c70bb86a5fdf9389a91",
+          "size": 2979893
         }
       ]
     }

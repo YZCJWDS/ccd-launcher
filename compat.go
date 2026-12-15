@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -239,50 +241,117 @@ func loadCompat() (*compatManifest, string) {
 	if err := validateCompat(&cached); err != nil {
 		return embedded, "cached compatibility manifest is not usable (" + err.Error() + "); using the built-in one"
 	}
-	if cached.ManifestVersion < embedded.ManifestVersion {
+	if cached.ManifestVersion <= embedded.ManifestVersion {
 		return embedded, ""
 	}
 	return &cached, ""
 }
 
-// refreshCompat downloads and verifies compat.json from the newest launcher
-// release, on whichever source answered. The manifest is signed with the same
-// Ed25519 key as SHA256SUMS, so the mirror cannot alter it. Failures never
-// remove a working manifest.
+// Only explicit maintenance may fall back to a launcher release. Startup
+// with an unknown version checks the independent channel exclusively.
 func refreshCompat(cfg *Config) (*compatManifest, string, error) {
-	rel, warnings, err := latestCompatRelease(cfg)
+	return refreshManifest(cfg, false)
+}
+
+func refreshIndependentCompat(cfg *Config) (*compatManifest, string, error) {
+	return refreshManifest(cfg, true)
+}
+
+type signedCompat struct {
+	manifest  compatManifest
+	data, sig []byte
+}
+
+func fetchCompat(ctx context.Context, rel *ghRelease) (*signedCompat, error) {
+	data, err := fetchReleaseBytesContext(ctx, rel, compatCacheName, 1<<20)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	note := strings.Join(warnings, "; ")
-	data, err := fetchReleaseBytes(rel, compatCacheName, 1<<20)
+	sig, err := fetchReleaseBytesContext(ctx, rel, compatCacheSigName, 1<<16)
 	if err != nil {
-		return nil, note, err
-	}
-	sig, err := fetchReleaseBytes(rel, compatCacheSigName, 1<<16)
-	if err != nil {
-		return nil, note, err
+		return nil, err
 	}
 	if err := verifyDetached(data, sig); err != nil {
-		return nil, note, err
+		return nil, err
 	}
 	var m compatManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, note, fmt.Errorf("the downloaded compatibility manifest is unreadable: %w", err)
+		return nil, fmt.Errorf("the downloaded compatibility manifest is unreadable: %w", err)
 	}
 	if err := validateCompat(&m); err != nil {
+		return nil, err
+	}
+	return &signedCompat{m, data, sig}, nil
+}
+
+func refreshManifest(cfg *Config, independentOnly bool) (*compatManifest, string, error) {
+	var best *signedCompat
+	var warnings []string
+	var independent bool
+	for _, src := range releaseSources(cfg) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rel, err := latestCompatRelease(ctx, src)
+		var candidate *signedCompat
+		if rel != nil {
+			independent = true
+			candidate, err = fetchCompat(ctx, rel)
+		}
+		cancel()
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v", src.Kind, err))
+			continue
+		}
+		if candidate == nil {
+			continue
+		}
+		if best == nil || candidate.manifest.ManifestVersion > best.manifest.ManifestVersion {
+			best = candidate
+		} else if candidate.manifest.ManifestVersion == best.manifest.ManifestVersion && !reflect.DeepEqual(candidate.manifest, best.manifest) {
+			return nil, "", errors.New("mirrors disagree on the same signed manifest version")
+		}
+	}
+	note := strings.Join(warnings, "; ")
+	if !independent && !independentOnly {
+		rel, _, err := checkLatestRelease(cfg)
+		if err != nil {
+			return nil, note, err
+		}
+		best, err = fetchCompat(context.Background(), rel)
+		if err != nil {
+			return nil, note, err
+		}
+	}
+	if best == nil {
+		return nil, note, fmt.Errorf("no verified independent compatibility manifest available (%s)", note)
+	}
+	// Serialize the final version check and cache write across GUI and CLI.
+	f, err := os.OpenFile(statePath("compat.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
 		return nil, note, err
 	}
-	if old, _ := loadCompat(); old != nil && m.ManifestVersion < old.ManifestVersion {
-		return nil, note, fmt.Errorf("the downloaded compatibility manifest (v%d) is older than the one in force (v%d) — refusing a rollback of the manifest", m.ManifestVersion, old.ManifestVersion)
-	}
-	if err := writeFileAtomic(compatCachePath(), data, 0o600); err != nil {
+	defer f.Close()
+	if err := lockActivity(f, true); err != nil {
 		return nil, note, err
 	}
-	if err := writeFileAtomic(statePath(compatCacheSigName), sig, 0o600); err != nil {
+	m := &best.manifest
+	if old, _ := loadCompat(); old != nil {
+		if m.ManifestVersion < old.ManifestVersion {
+			return nil, note, fmt.Errorf("refusing a rollback of the manifest from v%d to v%d", old.ManifestVersion, m.ManifestVersion)
+		}
+		if m.ManifestVersion == old.ManifestVersion {
+			if !reflect.DeepEqual(m, old) {
+				return nil, note, errors.New("conflicting content for the same manifest version")
+			}
+			return old, note, nil
+		}
+	}
+	if err := writeFileAtomic(compatCachePath(), best.data, 0o600); err != nil {
 		return nil, note, err
 	}
-	return &m, note, nil
+	if err := writeFileAtomic(statePath(compatCacheSigName), best.sig, 0o600); err != nil {
+		return nil, note, err
+	}
+	return m, note, nil
 }
 
 // selectClientForProtocol picks the official client for the protocol the
@@ -336,10 +405,15 @@ func knownProtocols(m *compatManifest) string {
 	return strings.Join(out, ", ")
 }
 
-// clientProtocol returns the protocol an official release speaks, preferring
-// the verified manifest and falling back to the static official history.
+// Recognition is not installation approval. A newer manifest may drop an
+// installer; that does not erase an exact built-in protocol record.
 func clientProtocol(version string) (int, bool) {
 	if m, _ := loadCompat(); m != nil {
+		if c, ok := m.client(version); ok {
+			return c.Protocol, true
+		}
+	}
+	if m, err := embeddedCompat(); err == nil {
 		if c, ok := m.client(version); ok {
 			return c.Protocol, true
 		}

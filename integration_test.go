@@ -420,20 +420,21 @@ type harness struct {
 	procMu    sync.Mutex
 	processes []*harnessProcess
 
-	home        string
-	appData     string
-	localApp    string
-	winDir      string
-	binDir      string
-	projectDir  string
-	sshLog      string
-	ccdtLog     string
-	ccdtRecord  string
-	guiLog      string
-	localPort   string
-	serverPort  string
-	certFP      string
-	mockVersion string
+	home           string
+	appData        string
+	localApp       string
+	winDir         string
+	binDir         string
+	projectDir     string
+	sshLog         string
+	ccdtLog        string
+	ccdtRecord     string
+	guiLog         string
+	localPort      string
+	serverPort     string
+	certFP         string
+	mockVersion    string
+	serverProtocol int32
 
 	unhealthy int32 // 1 => the backend answers /health with 503
 	srv       *httptest.Server
@@ -498,6 +499,13 @@ func newHarness(t *testing.T) *harness {
 	if err := copyFile(mockGUIEx, h.guiPath()); err != nil {
 		t.Fatal(err)
 	}
+	guiClient := filepath.Join(h.binDir, "resources", "ccdt", "bin", "ccdt")
+	if runtime.GOOS == "windows" {
+		guiClient = filepath.Join(h.binDir, "resources", "ccdt", "ccdt.exe")
+	}
+	if err := copyFile(mockCcdtEx, guiClient); err != nil {
+		t.Fatal(err)
+	}
 
 	// mock official CCDT server: TLS with a certificate the harness pins
 	h.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -510,7 +518,11 @@ func newHarness(t *testing.T) *harness {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"status":"ok","protocolVersion":32,"adapter":"claude"}`)
+		protocol := atomic.LoadInt32(&h.serverProtocol)
+		if protocol == 0 {
+			protocol = 32
+		}
+		fmt.Fprintf(w, `{"status":"ok","protocolVersion":%d,"adapter":"claude"}`, protocol)
 	}))
 	t.Cleanup(h.srv.Close)
 
@@ -755,6 +767,29 @@ func copyFile(src, dst string) error {
 }
 
 // ---------- flows: real argv, cwd, exit codes ----------
+
+func TestIntegrationExactProtocols(t *testing.T) {
+	for _, tc := range []struct {
+		version  string
+		protocol int32
+		match    bool
+	}{
+		{"0.3.30", 36, true}, {"0.3.27", 33, true},
+		{"0.3.27", 36, false}, {"0.3.30", 32, false},
+	} {
+		t.Run(fmt.Sprintf("%s-p%d", tc.version, tc.protocol), func(t *testing.T) {
+			h := newHarness(t)
+			h.mockVersion = tc.version
+			h.writeConfig(h.certFP)
+			atomic.StoreInt32(&h.serverProtocol, tc.protocol)
+			res := h.run(h.projectDir, map[string]string{"MOCK_CCDT_EXIT": "0"})
+			if (res.code == 0) != tc.match || h.ccdtStarted() != tc.match || (!tc.match && !strings.Contains(res.stdout+res.stderr, "protocol mismatch")) {
+				t.Fatalf("exit %d: %s%s", res.code, res.stdout, res.stderr)
+			}
+			h.assertNoSSH()
+		})
+	}
+}
 
 func TestIntegrationLaunchFlows(t *testing.T) {
 	cases := []struct {

@@ -141,7 +141,7 @@ func newFakeRelease(t *testing.T, tag string, files map[string][]byte) *fakeRele
 	}))
 	t.Cleanup(f.srv.Close)
 	oldAPI, oldClient := githubAPIBase, updateHTTPClient
-	oldHost := downloadHostAllowedFunc
+	oldHost, oldGitee := downloadHostAllowedFunc, giteeAPIBase
 	githubAPIBase = f.srv.URL
 	giteeAPIBase = f.srv.URL + "/api/v5"
 	updateHTTPClient = f.srv.Client()
@@ -149,6 +149,7 @@ func newFakeRelease(t *testing.T, tag string, files map[string][]byte) *fakeRele
 	t.Cleanup(func() {
 		githubAPIBase, updateHTTPClient = oldAPI, oldClient
 		downloadHostAllowedFunc = oldHost
+		giteeAPIBase = oldGitee
 	})
 	return f
 }

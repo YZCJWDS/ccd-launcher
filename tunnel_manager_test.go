@@ -252,8 +252,8 @@ func TestProtocolTableMatchesTheOfficialHistory(t *testing.T) {
 	if _, ok := protocolIntroducedBy("9.9.9"); ok {
 		t.Fatal("an unknown release must not be guessed")
 	}
-	if highestKnownProtocol() != 32 {
-		t.Fatalf("newest known protocol must be 32, got %d", highestKnownProtocol())
+	if highestKnownProtocol() != 36 {
+		t.Fatalf("newest known protocol must be 36, got %d", highestKnownProtocol())
 	}
 	// A release that introduced no new protocol speaks the previous number.
 	if p, ok := protocolSpokenBy("0.3.24"); !ok || p != 31 {

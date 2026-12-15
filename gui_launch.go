@@ -7,9 +7,29 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"time"
 )
+
+// Check the client shipped with this desktop, not an unrelated CLI on PATH.
+func desktopClientVersion(guiExe string) string {
+	real, err := filepath.EvalSymlinks(guiExe)
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Join(filepath.Dir(real), "resources", "ccdt")
+	names := []string{filepath.Join("bin", "ccdt")}
+	if runtime.GOOS == "windows" {
+		names = []string{"ccdt.cmd", filepath.Join("bin", "ccdt.cmd"), "ccdt.exe"}
+	}
+	for _, name := range names {
+		if path := filepath.Join(dir, name); isFile(path) {
+			return ccdtVersion(path)
+		}
+	}
+	return ""
+}
 
 func guiInstallHint() string {
 	if runtime.GOOS == "windows" {
@@ -70,10 +90,10 @@ func runGUI(cfg *Config, log *Logger, opts *options) int {
 		notifyGUIError("CCD GUI 启动失败", msg)
 		return 1
 	}
-	if _, clientVer, found := findCcdtFunc(); found && clientVer != "" {
-		if checkProtocol(cfg, h, clientVer, log) == protoClientOlder {
-			fmt.Println("[!] 本机 ccdt 的协议版本低于服务端；官方 GUI 自带自己的客户端，版本未由启动器校验，请确认 GUI 版本与服务端一致。")
-		}
+	if checkProtocol(cfg, h, desktopClientVersion(guiExe), log) != protoEqual {
+		cleanupTunnel(cfg, h)
+		notifyGUIError("CCD GUI 启动失败", "无法确认桌面内置客户端与服务端协议一致。请检查版本与已签名兼容清单。")
+		return 1
 	}
 
 	sup := startSupervisor(cfg, h, log)

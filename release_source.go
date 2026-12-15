@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,7 +81,7 @@ func releaseSources(cfg *Config) []releaseSource {
 	if first.Repo != "" {
 		out = append(out, first)
 	}
-	if second.Repo != "" && second.Repo != first.Repo {
+	if second.Repo != "" {
 		out = append(out, second)
 	}
 	return out
@@ -157,7 +158,7 @@ func checkLatestGitHub(repo string) (*ghRelease, error) {
 
 // listReleases returns every release a source publishes (newest first is not
 // assumed; callers filter and compare versions).
-func listReleases(src releaseSource) ([]ghRelease, error) {
+func listReleases(ctx context.Context, src releaseSource) ([]ghRelease, error) {
 	if !launcherRepoRe.MatchString(src.Repo) {
 		return nil, fmt.Errorf("%s repo %q is not an owner/repo pair", src.Kind, src.Repo)
 	}
@@ -170,7 +171,7 @@ func listReleases(src releaseSource) ([]ghRelease, error) {
 	default:
 		return nil, fmt.Errorf("unknown update source %q", src.Kind)
 	}
-	body, err := apiGet(url, "application/json")
+	body, err := apiGetContext(ctx, url, "application/json")
 	if err != nil {
 		return nil, err
 	}
@@ -181,45 +182,26 @@ func listReleases(src releaseSource) ([]ghRelease, error) {
 	return list, nil
 }
 
-// latestCompatRelease finds the newest independent compatibility release
-// (tag "compat-...") on any configured source. It is published separately from
-// launcher releases, so an official client update never needs a new launcher
-// build. When no compat release exists yet, the newest launcher release is used
-// for backward compatibility.
-func latestCompatRelease(cfg *Config) (*ghRelease, []string, error) {
-	sources := releaseSources(cfg)
-	if len(sources) == 0 {
-		return nil, nil, errors.New("no update source is configured")
+// Keep one independent candidate per mirror. A working listing does not
+// imply its artifacts are available or newer than the other signed copy.
+func latestCompatRelease(ctx context.Context, src releaseSource) (*ghRelease, error) {
+	list, err := listReleases(ctx, src)
+	if err != nil {
+		return nil, err
 	}
 	var best *ghRelease
-	var warnings []string
-	for _, src := range sources {
-		list, err := listReleases(src)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("%s: %v", src.Kind, err))
+	for i := range list {
+		r := &list[i]
+		if r.Draft || r.Prerelease || !strings.HasPrefix(r.TagName, "compat-") {
 			continue
 		}
-		for i := range list {
-			r := &list[i]
-			if r.Draft || r.Prerelease || !strings.HasPrefix(strings.TrimSpace(r.TagName), "compat-") {
-				continue
-			}
+		if best == nil || r.TagName > best.TagName {
 			dropSourceArchives(r)
 			r.Source = src.Kind
-			if best == nil || r.TagName > best.TagName {
-				best = r
-			}
+			best = r
 		}
 	}
-	if best != nil {
-		return best, warnings, nil
-	}
-	rel, w2, err := checkLatestRelease(cfg)
-	warnings = append(warnings, w2...)
-	if err != nil {
-		return nil, warnings, err
-	}
-	return rel, warnings, nil
+	return best, nil
 }
 
 // checkLatestGitee lists the releases and picks the highest published version.
@@ -280,7 +262,11 @@ func dropSourceArchives(rel *ghRelease) {
 }
 
 func apiGet(url, accept string) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	return apiGetContext(context.Background(), url, accept)
+}
+
+func apiGetContext(ctx context.Context, url, accept string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
