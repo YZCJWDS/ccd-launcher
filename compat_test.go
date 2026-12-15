@@ -37,8 +37,8 @@ func TestEmbeddedManifestIsValidAndCoversTheDeployment(t *testing.T) {
 	if !ok {
 		t.Fatal("0.3.27 must be recorded")
 	}
-	if c27.Protocol != 33 || c27.Tested || !c27.Approved {
-		t.Fatalf("0.3.27 must be recorded as protocol 33, untested but approved for the coordinated upgrade: %+v", c27)
+	if c27.Protocol != 33 || c27.Tested || c27.Approved {
+		t.Fatalf("0.3.27 is known, not tested or approved: %+v", c27)
 	}
 	if c27.UpgradeRequirement == "" {
 		t.Fatal("0.3.27 must state the upgrade requirement")
@@ -66,7 +66,7 @@ func TestSelectClientForProtocol(t *testing.T) {
 	}
 	c, usable, err = selectClientForProtocol(m, 33)
 	if err == nil || usable {
-		t.Fatalf("protocol 33 is approved but not runtime-tested, so it must not be auto-selected: %+v usable=%v", c, usable)
+		t.Fatalf("protocol 33 must not be auto-selected: %+v usable=%v", c, usable)
 	}
 	if c.Version != "0.3.27" || !strings.Contains(err.Error(), "not tested") {
 		t.Fatalf("the untested candidate should be named: %+v %v", c, err)
@@ -149,7 +149,7 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 2 {
+	if note == "" || got.ManifestVersion != 3 {
 		t.Fatalf("a tampered cache must fall back to the built-in manifest: v%d note=%q", got.ManifestVersion, note)
 	}
 
@@ -162,7 +162,7 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 2 {
+	if note == "" || got.ManifestVersion != 3 {
 		t.Fatalf("a foreign signature must be refused: v%d note=%q", got.ManifestVersion, note)
 	}
 }
@@ -183,7 +183,7 @@ func TestLoadCompatIgnoresAnOlderCachedManifest(t *testing.T) {
 	if err := os.WriteFile(statePath(compatCacheSigName), signBytes(priv, body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := loadCompat(); got.ManifestVersion != 2 {
+	if got, _ := loadCompat(); got.ManifestVersion != 3 {
 		t.Fatalf("got v%d", got.ManifestVersion)
 	}
 }
@@ -254,6 +254,9 @@ func newClientFixture(t *testing.T, protocol int, installed installedClients) *c
 	t.Helper()
 	testHome(t)
 	f := &clientFixture{cfg: updateCfg(), installed: &installed}
+	oldConfirm := confirmUpgradeFunc
+	confirmUpgradeFunc = func(string) bool { return true }
+	t.Cleanup(func() { confirmUpgradeFunc = oldConfirm })
 	oldDetect, oldInstall := detectClientsFunc, installOfficialArchiveFunc
 	oldProbe, oldRefresh := probeServerProtocolFunc, refreshCompatFunc
 	detectClientsFunc = func() installedClients { return *f.installed }
@@ -315,7 +318,7 @@ func TestClientUpdateInstallsTheVerifiedArtifact(t *testing.T) {
 	calls := 0
 	detectClientsFunc = func() installedClients {
 		calls++
-		if calls == 1 {
+		if len(f.installs) == 0 {
 			return installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.22"}
 		}
 		return installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.25"}
@@ -449,7 +452,7 @@ func TestClientRollbackUsesTheRecordedVersion(t *testing.T) {
 	calls := 0
 	detectClientsFunc = func() installedClients {
 		calls++
-		if calls <= 2 {
+		if len(f.installs) == 0 {
 			return installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.27"}
 		}
 		return installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.25"}
@@ -512,7 +515,7 @@ func TestManifestExpiryIsEnforcedOnUse(t *testing.T) {
 	}
 }
 
-func TestClientUpdateWarnsWhenTheSharedTunnelIsInUse(t *testing.T) {
+func TestClientUpdateStopsWhenTheSharedTunnelIsInUse(t *testing.T) {
 	buf := captureOutput(t)
 	f := newClientFixture(t, 32, installedClients{CLIPath: "/usr/bin/ccdt", CLIVer: "0.3.25"})
 	path, _ := leasePaths(f.cfg.localPort())
@@ -527,8 +530,8 @@ func TestClientUpdateWarnsWhenTheSharedTunnelIsInUse(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true}); code != 0 {
-		t.Fatalf("update failed: %d\n%s", code, buf.String())
+	if code := runClientUpdate(f.cfg, nil, &options{clientUpdate: true}); code == 0 {
+		t.Fatalf("update did not stop: %d\n%s", code, buf.String())
 	}
 	if !strings.Contains(buf.String(), "currently in use by 1 client") {
 		t.Fatalf("the shared tunnel should be reported:/n%s", buf.String())

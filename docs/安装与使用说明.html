@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CC Desk Tunnel (v0.3.25) 跨平台客户端安装、接入、更新与卸载指南</title>
+  <title>CCD 启动器 v1.6.3 候选版使用说明与历史离线包指南</title>
   <style>
     :root {
       --bg: #f6f8fb;
@@ -179,9 +179,9 @@
   <header>
     <div class="wrap">
       <h1>CC Desk Tunnel 跨平台客户端安装、接入、更新与卸载指南</h1>
-      <p>面向新设备的离线可迁移客户端套装（官方客户端 v0.3.25 固定版本 + CCD 自动隧道启动器 v1.6.0）</p>
+      <p>2026-12-15：正式版 v1.6.2；v1.6.3 是本地候选，未发布、未生产验收。下方旧离线包文件名为历史示例。</p>
       <div class="badges">
-        <span class="badge">服务端与协议版本：v0.3.25 (Protocol 32)</span>
+        <span class="badge">当前服务端版本需独立核实，不能从客户端推断</span>
         <span class="badge">支持平台：Windows x64 / Ubuntu x64 / Ubuntu ARM64 (CLI)</span>
         <span class="badge">零预置凭据 · 按设备独立生成 SSH 密钥</span>
       </div>
@@ -189,6 +189,12 @@
   </header>
 
   <main class="wrap">
+    <section>
+      <h2>v1.6.3 候选版：更新前先确认版本</h2>
+      <p>运行 <code>ccd -version</code> 查看版本与构建提交号。v1.6.2 的 <code>update --plan</code> 可能触发自更新，请勿用它预览。</p>
+      <p>从 v1.6.3 起，<code>ccd update --plan</code> 只读取本地清单、已装版本和已有隧道。<code>--all</code> 协调本机 GUI 与 CLI，<code>--resume</code> 重新核验后继续，<code>--rollback</code> 按原始记录回退。写操作需退出相关会话并明确确认。</p>
+      <p>跨协议时由管理人员单独处理服务器，变更前后由管理端 <code>ccdadmin --record-server-version</code> 只读记录实际版本，五分钟内完成对应核验。启动器不修改 VPS。Ubuntu 的 CLI 链接指向 GUI 时只更新桌面包，不另装 CLI。</p>
+    </section>
     <nav class="toc">
       <a href="#sec-packages">1. 安装包说明与安全原则</a>
       <a href="#sec-install">2. 离线安装步骤</a>
@@ -368,7 +374,7 @@ sha256sum -c SHA256SUMS
     <section id="sec-update">
       <h2>5. 版本对齐与安全更新</h2>
       <div class="box box-warn">
-        <strong>固定版本策略：</strong> 客户端（<code>ccdt</code> 与桌面 GUI）必须与服务端保持相同的发布版本（当前固定 <code>v0.3.25</code>，Protocol 32；服务端实际运行版本已于 2026-12-08 只读核实）。版本或协议不匹配时，启动器会明确拒绝连接，而不是静默忽略。
+        <strong>版本策略：</strong> 0.3.25 是历史引导值。按服务端实测协议和签名清单选择已测试、已批准的版本。已安装 0.3.27 不代表批准重装，不要用历史包覆盖或降级。
       </div>
       <ul>
         <li><strong>安装器与启动器都不降级：</strong> <code>install.cmd</code> / <code>install.sh</code> 在本机已安装的官方 <code>ccdt</code> 不低于随包版本时保持现状；<code>CCD.exe -install-ccdt</code> / <code>ccd -install-ccdt</code> 若发现本机官方客户端比固定版本更新，会直接拒绝并提示改用 <code>-setup</code> 重新固定版本，<strong>绝不把已安装的官方客户端降级或替换</strong>。</li>
@@ -416,7 +422,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\
   </main>
 
   <footer>
-    CC Desk Tunnel 跨平台客户端封装指南 · 文档版本 1.5.2 · 对齐官方客户端 v0.3.25 · 启动器 v1.5.2
+    CCD 启动器 · 使用说明 v1.6.3 候选版 · 历史离线套装仅作参考
   </footer>
 </body>
 </html>

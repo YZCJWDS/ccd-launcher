@@ -27,6 +27,12 @@ docs/*
 *.tmp
 test-sandbox/
 audit/
+.tmp-*/
+__pycache__/
+*.tar.gz
+*.zip
+*.deb
+*.AppImage
 backup/
 secrets/
 

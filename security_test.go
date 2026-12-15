@@ -172,6 +172,14 @@ func TestInstallCcdtRefusesMixedReleaseVersions(t *testing.T) {
 	}
 }
 
+func TestLegacyInstallerRejectsUnapprovedPin(t *testing.T) {
+	f := newClientFixture(t, 33, installedClients{})
+	f.cfg.ExpectedCcdtVer, f.cfg.ReleaseVersion = "0.3.27", "0.3.27"
+	if err := installCcdt(f.cfg); err == nil || !strings.Contains(err.Error(), "not approved") {
+		t.Fatalf("unapproved pinned version reached installation: %v", err)
+	}
+}
+
 func TestPinnedChecksumsCoverEveryPinnedArchive(t *testing.T) {
 	for _, ver := range []string{"0.3.22", "0.3.25"} {
 		for _, goosArch := range []string{"windows/amd64", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64"} {

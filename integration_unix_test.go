@@ -12,22 +12,14 @@ import (
 	"time"
 )
 
-// startCLIInOwnProcessGroup starts the launcher in its own process group, so a
-// signal sent to that group reaches the launcher and the official client it
-// spawned — exactly what a terminal Ctrl+C does — and can never reach the test
-// binary itself. The mock ssh forward runs in a group of its own
-// (setTunnelProcAttr), so it is never disturbed by these signals.
+// Isolate the foreground pair, but never broadcast to a numeric group ID.
 func startCLIInOwnProcessGroup(t *testing.T, h *harness) (*exec.Cmd, chan error, *bytes.Buffer) {
 	t.Helper()
 	c := h.command(h.projectDir, map[string]string{"MOCK_CCDT_HOLD": "1"})
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	buf := &bytes.Buffer{}
 	c.Stdout, c.Stderr = buf, buf
-	if err := c.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- c.Wait() }()
+	done := h.start(c, "launcher")
 
 	waitFor(t, "the official client to start", 30*time.Second, func() bool { return h.ccdtStarted() })
 	time.Sleep(500 * time.Millisecond) // let the launcher install its handler
@@ -46,7 +38,7 @@ func assertSignalExitIsClean(t *testing.T, h *harness, c *exec.Cmd, done chan er
 			t.Fatalf("launcher exit code = %d, want %d\n%s", ee.ExitCode(), wantCode, out.String())
 		}
 	case <-time.After(30 * time.Second):
-		_ = c.Process.Kill()
+		h.stopLauncher(c)
 		t.Fatalf("the launcher did not exit after the signal\n%s", out.String())
 	}
 
@@ -56,9 +48,31 @@ func assertSignalExitIsClean(t *testing.T, h *harness, c *exec.Cmd, done chan er
 	if _, err := os.Stat(h.leasePath()); !os.IsNotExist(err) {
 		t.Fatal("the lease must be released after the signal")
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("tunnel process %d survived the signal\n%s", pid, out.String())
+	h.assertNoSSH()
+}
+
+func (h *harness) signalCLI(c *exec.Cmd, sig syscall.Signal) {
+	h.t.Helper()
+	launcher := h.launcher(c)
+	targets := []*harnessProcess{launcher}
+	if sig == syscall.SIGINT {
+		// Preserve the group-isolation assertion without signalling the group.
+		live := h.liveSSH()
+		if len(live) != 1 {
+			h.t.Fatal("expected one active mock forward")
+		}
+		ssh := live[0]
+		if pgid, err := syscall.Getpgid(ssh.proc.Pid); err != nil || pgid != ssh.proc.Pid || !h.alive(ssh) {
+			h.t.Fatal("mock ssh must have its own process group")
+		}
+		targets = append(targets, h.consoleClient(launcher))
+	}
+	for _, p := range targets {
+		if pgid, err := syscall.Getpgid(p.proc.Pid); err != nil || pgid != launcher.proc.Pid {
+			h.t.Fatalf("cannot verify %s foreground group", p.role)
+		}
+		if err := h.act(p, func() error { return p.proc.Signal(sig) }); err != nil {
+			h.t.Fatalf("cannot signal %s: %v", p.role, err)
 		}
 	}
 }
@@ -71,10 +85,7 @@ func TestIntegrationSIGINTCtrlCExitsCleanly(t *testing.T) {
 	h := newHarness(t)
 	c, done, out := startCLIInOwnProcessGroup(t, h)
 
-	if err := syscall.Kill(-c.Process.Pid, syscall.SIGINT); err != nil {
-		_ = c.Process.Kill()
-		t.Fatalf("cannot signal the launcher's process group: %v", err)
-	}
+	h.signalCLI(c, syscall.SIGINT)
 
 	assertSignalExitIsClean(t, h, c, done, out, 130)
 }
@@ -85,10 +96,7 @@ func TestIntegrationSIGTERMExitsCleanly(t *testing.T) {
 	h := newHarness(t)
 	c, done, out := startCLIInOwnProcessGroup(t, h)
 
-	if err := syscall.Kill(c.Process.Pid, syscall.SIGTERM); err != nil {
-		_ = c.Process.Kill()
-		t.Fatalf("cannot signal the launcher: %v", err)
-	}
+	h.signalCLI(c, syscall.SIGTERM)
 
 	assertSignalExitIsClean(t, h, c, done, out, 143)
 }
@@ -99,10 +107,7 @@ func TestIntegrationSIGHUPExitsCleanly(t *testing.T) {
 	h := newHarness(t)
 	c, done, out := startCLIInOwnProcessGroup(t, h)
 
-	if err := syscall.Kill(c.Process.Pid, syscall.SIGHUP); err != nil {
-		_ = c.Process.Kill()
-		t.Fatalf("cannot signal the launcher: %v", err)
-	}
+	h.signalCLI(c, syscall.SIGHUP)
 
 	assertSignalExitIsClean(t, h, c, done, out, 143)
 }

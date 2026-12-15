@@ -319,6 +319,9 @@ func parseArgs(argv []string) (*options, error) {
 		if opts.clientTo != "" && !opts.clientUpdate && !opts.upgradeAll && !opts.upgradePlan {
 			return nil, fmt.Errorf("--to is only valid with `ccd update --client` or `ccd update --all`")
 		}
+		if opts.upgradeRollback && (opts.upgradePlan || opts.upgradeAll || opts.upgradeResume || opts.updateCheck || opts.clientTo != "") {
+			return nil, fmt.Errorf("--rollback accepts only the optional --client selector")
+		}
 		if opts.upgradeRollback && opts.clientUpdate {
 			opts.clientRollback = true
 			opts.upgradeRollback = false
@@ -454,8 +457,8 @@ management:
   ccd -install-ccdt        install/repair ccdt via the OFFICIAL installer (SHA256 verified, version pinned)
   ccd -login               run the official ` + "`ccdt login`" + ` (you type the token)
 
-updates (v1.6.2):
-  ccd update --check       ask GitHub Releases whether a newer launcher exists (changes nothing)
+updates (v1.6.3):
+  ccd update --check       check configured release sources without installing
   ccd update               install the newer launcher (Ed25519-signed, SHA256 verified, health checked)
   ccd rollback             restore the launcher binary kept by the last ` + "`ccd update`" + `
   ccd update --client      install the official ccdt version that matches the SERVER protocol
@@ -463,12 +466,12 @@ updates (v1.6.2):
                            install one specific approved official version (the only downgrade path)
   ccd update --client --rollback
                            reinstall the official client version replaced by the last client update
-  ccd update --all         coordinated upgrade: server (official mechanism), then GUI/CLI
+  ccd update --all         coordinate local GUI/CLI; server changes require a separate administrator
   ccd update --all --to <x.y.z>
                            the same, for one explicit approved official version
   ccd update --plan        print the coordinated plan, change nothing
   ccd update --resume      continue a saved plan after a network drop or a closed terminal
-  ccd update --rollback    undo the last coordinated upgrade (server + clients)
+  ccd update --rollback    restore recorded clients after verifying the server rollback
 
   Gitee is the preferred update source; a GitHub mirror is used as a fallback
   once "launcher_repo" is configured ("update_source" picks the first one).

@@ -272,6 +272,11 @@ func TestParseUpdateAndRollback(t *testing.T) {
 
 func TestParseUpdateRejectsContradictions(t *testing.T) {
 	cases := [][]string{
+		{"update", "--rollback", "--plan"},
+		{"update", "--check", "--rollback"},
+		{"update", "--resume", "--rollback"},
+		{"update", "--all", "--rollback"},
+		{"update", "--client", "--rollback", "--to", "0.3.25"},
 		{"update", "--check", "--client"},
 		{"update", "--to", "0.3.25"},
 		{"update", "--client", "--to", "0.3"},

@@ -1,5 +1,10 @@
 # CCD launcher
 
+**2026-12-15:** v1.6.3 is a local release candidate. The published baseline is
+v1.6.2. Its historical tag did not contain the complete working tree. `ffb0894`
+preserves that tree, not a proven reproduction of the historical binaries.
+Release status, installed versions and production acceptance are distinct.
+
 A thin, cross-platform starter for the **official** CC Desk Tunnel terminal
 client (`ccdt`). It does not modify, repackage or re-implement any official
 component.
@@ -24,17 +29,17 @@ server.
 
 ```bash
 go vet ./... && go test ./...
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/CCD.exe .
-GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/ccd-linux-amd64 .
-GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/ccd-linux-arm64 .
+GOOS=windows GOARCH=amd64 go build ./...
+GOOS=linux   GOARCH=amd64 go build ./...
+GOOS=linux   GOARCH=arm64 go build ./...
 ```
 
 A **public** build contains no server address, no TLS fingerprint and no SSH
 host key. A **private** build injects them at link time from an untracked file:
 
 ```bash
-cp packaging/deploy.local.env.example packaging/deploy.local.env   # fill in
-python packaging/release.py build --version 1.6.0
+# Only for a new installation without an existing profile:
+cp -n packaging/deploy.local.env.example packaging/deploy.local.env
 ```
 
 `packaging/release.py` refuses to build when the version in `main.go` differs
@@ -61,6 +66,22 @@ into `signing.go`, or when a signed artifact would be missing.
 | `ccd update --client` | install the official client that matches the server protocol |
 | `ccd update --client --to <x.y.z>` | install one specific approved official version |
 | `ccd update --client --rollback` | reinstall the official version replaced last time |
+| `ccd update --plan [--to x.y.z]` | read-only preview using an existing verified tunnel, without creating one |
+| `ccd update --all [--to x.y.z]` | coordinate local desktop and CLI changes, with an external administrator checkpoint |
+| `ccd update --resume` | re-authorize, validate the saved plan and reconcile the actual installation |
+| `ccd update --rollback` | restore original client versions after the required server verification |
+
+These preview and coordination semantics apply to **1.6.3**, not 1.6.2. Do not
+use `update --plan` on 1.6.2 as a read-only command. The launcher never opens a
+management SSH connection. For a protocol change, on the management computer
+run the separately built `ccdadmin --record-server-version` before coordination
+and after the separately authorized server operation. This only reads the running
+program over strict SSH and writes a local observation valid for five minutes.
+The launcher checks the pinned TLS connection and protocol independently.
+No server version is inferred from a protocol or from the local CLI. A pending
+operation or failure is not acceptance. After an external server rollback,
+record the original server again before resuming client rollback. No database,
+credential, device registration or SSH key is restored or replaced by the launcher.
 
 Only `--all` and `--json` may follow `--`. `-s` / `--server` is refused: it
 would point the official client at a server this launcher did not verify.
@@ -110,8 +131,9 @@ rebuilding the launcher. `compat.json` records, per official release:
 * the minimum launcher version, known issues and the upgrade requirement.
 
 The launcher carries a small bootstrap copy (`embeddedCompatJSON` in
-`compat.go`) for offline use and refreshes it from the signed `compat.json` of
-the newest launcher release. A cached manifest is re-verified on every load; a
+`compat.go`, embedded from `packaging/compat.json`) for offline use. It checks
+the signed compatibility channel, falling back to launcher releases when the
+channel is absent. A cached manifest is re-verified on every load; a
 tampered cache is ignored, a manifest older than the one in force is rejected
 as a rollback, and an expired manifest is refused.
 
@@ -123,31 +145,25 @@ approved is named but not installed.
 
 ## Release process
 
-```bash
-# once: create the signing key OUTSIDE the repository
-python packaging/release.py keygen --out ../secrets/ccd-release-ed25519.json
-# put the printed public key into signing.go (releasePublicKeyB64)
-
-python packaging/release.py build --version 1.6.0
-python packaging/release.py verify --dir release-1.6.0
-```
-
-Tag `v1.6.1` and push: `.github/workflows/release.yml` runs the tests, imports
-the signing key from the `CCD_RELEASE_KEY` secret, builds, signs, verifies and
-publishes the release. The workflow fails rather than publishing anything
-unsigned.
-
-For Gitee and GitHub together:
+Use the existing signing key. Commit all sources, then create a **new** local
+version tag at that commit. Never move a published tag. Tags do not publish:
+the workflow has read-only permissions and does not load any signing key.
 
 ```bash
-python packaging/publish_release.py --version 1.6.1
+python -B packaging/release.py build --version 1.6.3
+python -B packaging/release.py verify --dir release-1.6.3
+python -B packaging/publish_release.py --version 1.6.3 --preflight-only
 ```
 
-It is idempotent: an existing release is reused, missing assets are uploaded,
-uploads are retried, and every asset is downloaded back from BOTH platforms and
-compared with the local signed file (and with each other). Gitee uses a token
-from `../secrets/gitee-token.txt`, `GITEE_TOKEN` or the git credential helper;
-GitHub uses the official `gh auth login` session. No token is ever printed.
+The builder requires a clean tree and matching tag, compiles in a fresh
+detached checkout, checks Go VCS metadata and live version/commit stamps,
+and signs `BUILD_COMMIT` via `SHA256SUMS`. Existing output is not overwritten.
+The default publisher mode is local only. After separate publication approval,
+both public `main` branches must contain the commit and both tags must peel to it.
+Only `--publish` uploads the single staged set to both mirrors. `--verify-only`
+checks the public source refs, downloads all attachments and verifies signatures
+and byte identity without uploading. Any failure stops verification. The same
+requirements apply to `publish_compat.py --version 1.6.3 --tag compat-YYYY.MM.DD`.
 
 ## Repository layout
 
@@ -161,7 +177,7 @@ GitHub uses the official `gh auth login` session. No token is ever printed.
 | `deploy.go` | build-time deployment defaults (empty in public builds) |
 | `packaging/` | release tooling (`release.py`, `gitee_release.py`, first-upgrade template), offline package builder, install/verify scripts |
 | `cmd/ccdgui/`, `cmd/ccdadmin/` | Windows GUI wrapper, device authorization manager |
-| `.github/workflows/release.yml` | test → build → sign → publish |
+| `.github/workflows/release.yml` | read-only tests; no signing or publication |
 
 ## Security constraints (unchanged since v1.4.0)
 
@@ -179,8 +195,9 @@ GitHub uses the official `gh auth login` session. No token is ever printed.
 
 * Self-update artifacts are published for `windows/amd64`, `linux/amd64` and
   `linux/arm64`; other platforms fall back to the offline installer.
-* The official desktop client's bundled `ccdt` is upgraded with the desktop app,
-  not by `ccd update --client`.
+* When `ccdt` resolves to the desktop copy, update the desktop package only;
+  never overwrite the Ubuntu symlink with a standalone client. Existing 0.3.27
+  installations do not imply approval for new installs or automatic downgrades.
 * `/health` exposes a protocol number only; the exact server release cannot be
   inferred from it.
 * macOS is not a supported launcher platform yet.
