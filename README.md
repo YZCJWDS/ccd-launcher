@@ -2,10 +2,13 @@
 
 **[简体中文](README.zh-CN.md) | English**
 
-**2026-12-15:** v1.6.3 is a local release candidate. The published baseline is
-v1.6.2. Its historical tag did not contain the complete working tree. `ffb0894`
-preserves that tree, not a proven reproduction of the historical binaries.
-Release status, installed versions and production acceptance are distinct.
+**v1.6.3 released on 2026-12-15:** [Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.3) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.3).
+The tag and signed `BUILD_COMMIT` identify `d03eab0151be278a589c0792b33694cc06dcebfa`.
+Later documentation on `main` is not part of that build. Release does not imply deployment or production acceptance.
+
+**Updating is optional.** Normal startup only checks and notifies. Use `ccd update --check` to check without installing. Run `ccd update` only when you choose to replace the launcher. Neither normal startup nor a launcher update upgrades or downgrades the official client.
+
+The historical v1.6.2 tag was not moved. `ffb0894` preserves the working sources, not a proven reproduction of the historical binaries.
 
 A thin, cross-platform starter for the **official** CC Desk Tunnel terminal
 client (`ccdt`). It does not modify, repackage or re-implement any official
@@ -144,6 +147,12 @@ protocol, so the launcher selects by protocol and never guesses the exact
 server release. An unknown protocol is reported explicitly and nothing is
 installed. A version that matches the protocol but is not both tested and
 approved is named but not installed.
+
+The v1.6.3 release includes manifest v3, not a new standalone `compat-*` release.
+v1.6.2 reads it directly. v1.6.1 does not recognize server-only assets and
+falls back to its built-in manifest. Both launchers still start an installed
+0.3.25 or 0.3.27 with a matching server protocol. Approval governs installation,
+not startup. Protocol and endpoint checks still apply.
 
 ## Release process
 

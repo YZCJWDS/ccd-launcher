@@ -2,6 +2,10 @@
 
 **简体中文 | [English](README.md)**
 
+**v1.6.3 已于 2026-12-15 正式发布**：[Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.3) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.3)。两端标签与签名覆盖的 `BUILD_COMMIT` 对应 `d03eab0151be278a589c0792b33694cc06dcebfa`。`main` 后续文档不属于构建输入。发布不代表生产安装或验收。
+
+**更新自愿。** 普通启动只检查和提示，`ccd update --check` 只检查，不安装。决定替换启动器时再执行 `ccd update`。这些操作不会升级或降级官方客户端。v1.6.2 的 `update --plan` 可能触发自更新，不能用来预览。
+
 一个轻量、跨平台的启动器，用于启动 **官方** CC Desk Tunnel 终端客户端（`ccdt`）。本项目不会修改、重新打包或重新实现任何官方组件。
 
 启动器只负责以下三件事：
@@ -24,8 +28,7 @@ GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/ccd-linux-
 **公开构建**不包含服务器地址、TLS 指纹或 SSH 主机密钥。**私有构建**会在链接时从未跟踪的文件注入这些配置：
 
 ```bash
-cp packaging/deploy.local.env.example packaging/deploy.local.env   # 填写配置
-python packaging/release.py build --version 1.6.0
+cp -n packaging/deploy.local.env.example packaging/deploy.local.env   # 仅首次初始化，保留已有配置
 ```
 
 如果 `main.go` 中的版本与 `--version` 不一致、签名密钥与编译进 `signing.go` 的公钥不匹配，或缺少已签名产物，`packaging/release.py` 将拒绝构建。
@@ -50,6 +53,10 @@ python packaging/release.py build --version 1.6.0
 | `ccd update --client` | 安装与服务器协议匹配的官方客户端 |
 | `ccd update --client --to <x.y.z>` | 安装一个指定且已批准的官方版本 |
 | `ccd update --client --rollback` | 重新安装上次被替换的官方版本 |
+| `ccd update --plan [--to x.y.z]` | 从 v1.6.3 起，使用现有已验证隧道只读预览 |
+| `ccd update --all [--to x.y.z]` | 协调本机 GUI 与 CLI，服务端维护需管理员独立授权操作 |
+| `ccd update --resume` | 重新授权并核对实际安装状态后继续 |
+| `ccd update --rollback` | 核对服务端状态后，分别按原始记录回滚客户端 |
 
 `--` 后只能跟 `--all` 和 `--json`。启动器会拒绝 `-s` / `--server`：该参数会使官方客户端连接到未经本启动器验证的服务器。
 
@@ -76,27 +83,20 @@ python packaging/release.py build --version 1.6.0
 * 是否经过测试，以及是否已**批准**使用；
 * 所需的最低启动器版本、已知问题和升级要求。
 
-启动器内置一份精简的兼容清单副本（`compat.go` 中的 `embeddedCompatJSON`），以便离线使用；并会从最新启动器版本发布的已签名 `compat.json` 刷新清单。每次加载缓存清单时都会重新验证签名；篡改后的缓存会被忽略，早于当前生效版本的清单会被作为回滚拒绝，过期清单也不会被接受。
+v1.6.3 内置 `packaging/compat.json`，刷新时优先查找独立的 `compat-*` 发布，缺少该通道时才查找启动器发行版。每次加载缓存清单时都会重新验证签名；篡改后的缓存会被忽略，早于当前生效版本的清单会被作为回滚拒绝，过期清单也不会被接受。
+
+本次只随启动器发布清单 v3，未改变独立兼容通道。v1.6.2 可直接读取；v1.6.1 不识别服务端专用条目，遇到该缓存时会退回内置清单。批准状态限制安装，不限制已安装且协议匹配的客户端正常启动。端点、指纹和协议检查仍然生效。
 
 `/health` 只报告协议编号。多个官方版本可能使用相同协议，因此启动器会按协议选择版本，不会猜测服务器的确切版本。遇到未知协议时会明确报告，且不会安装任何内容。若某个版本协议匹配，但没有同时通过测试并获准使用，启动器只会指出该版本，不会安装它。
 
 ## 发布流程
 
-```bash
-# 一次性操作：在仓库外创建签名密钥
-python packaging/release.py keygen --out ../secrets/ccd-release-ed25519.json
-# 将输出的公钥填入 signing.go（releasePublicKeyB64）
+新版本须先提交全部源码并创建准确指向该提交的新标签，再从干净检出构建，用原密钥签名。禁止移动已发布标签或覆盖旧产物。标签触发的工作流仅执行只读测试。两端公开 `main` 必须包含构建提交，标签必须解析为该提交。默认仅本地预检，另获批准后才用 `--publish` 同批上传。
 
-python packaging/release.py build --version 1.6.0
-python packaging/release.py verify --dir release-1.6.0
-```
-
-创建标签 `v1.6.1` 并推送后，`.github/workflows/release.yml` 会运行测试、从 `CCD_RELEASE_KEY` 密钥导入签名密钥、构建、签名、验证并发布版本。工作流如果无法完成签名，会直接失败，不会发布任何内容。
-
-同时发布到 Gitee 和 GitHub：
+核验现有发行版时，在干净的 `v1.6.3` 标签检出中执行（`--dir` 指向原签名目录）：
 
 ```bash
-python packaging/publish_release.py --version 1.6.1
+python -B packaging/publish_release.py --version 1.6.3 --dir /path/to/release-1.6.3 --verify-only
 ```
 
 该脚本支持幂等执行：已有的发布会被复用，缺少的附件会补充上传；上传失败会重试；最后会从**两个平台**重新下载每个附件，并与本地签名文件及另一平台的文件进行比对。Gitee 使用 `../secrets/gitee-token.txt`、`GITEE_TOKEN` 或 git 凭据助手提供令牌；GitHub 使用官方的 `gh auth login` 会话。脚本不会打印任何令牌。
@@ -113,7 +113,7 @@ python packaging/publish_release.py --version 1.6.1
 | `deploy.go` | 构建时部署默认值（公开构建中为空） |
 | `packaging/` | 发布工具（`release.py`、`gitee_release.py`、首次升级模板）、离线打包工具、安装/验证脚本 |
 | `cmd/ccdgui/`、`cmd/ccdadmin/` | Windows GUI 包装器、设备授权管理器 |
-| `.github/workflows/release.yml` | 测试 → 构建 → 签名 → 发布 |
+| `.github/workflows/release.yml` | 只读测试，不签名、不发布 |
 
 ## 安全约束（自 v1.4.0 起保持不变）
 
@@ -127,6 +127,6 @@ python packaging/publish_release.py --version 1.6.1
 ## 已知限制
 
 * 自更新产物仅适用于 `windows/amd64`、`linux/amd64` 和 `linux/arm64`；其他平台请使用离线安装程序。
-* 官方桌面客户端内置的 `ccdt` 随桌面应用升级，不能通过 `ccd update --client` 升级。
+* CLI 指向桌面内置 `ccdt` 时只更新桌面包，保留 Ubuntu 符号链接，不另装独立 CLI。
 * `/health` 只提供协议编号，无法据此推断服务器的确切版本。
 * 暂不支持 macOS 作为启动器运行平台。

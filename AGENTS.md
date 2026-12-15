@@ -4,9 +4,14 @@ This repository is the launcher only: a thin Go starter around the **official**
 CC Desk Tunnel client. It does not modify, repackage or re-implement official
 components. Read `README.md` first.
 
-2026-12-15: 1.6.3 is a local candidate. Published baseline 1.6.2, preservation
-commit ffb0894 (not proof of a historical binary match). Do not retarget tags.
-Keep operator records outside the public tree. No production acceptance is implied.
+2026-12-15: v1.6.3 published to Gitee and GitHub. The immutable tag and signed
+BUILD_COMMIT identify d03eab0151be278a589c0792b33694cc06dcebfa, not a later
+documentation commit. Verify the existing set from a clean checkout of that
+tag with `--verify-only` and `--dir` pointing at the original release directory.
+Never rebuild, re-sign or retarget an existing release. v1.6.2 preservation
+commit ffb0894 is not proof of a historical binary match. Normal launch only
+checks and notifies. Keep operator records outside the public tree. No
+production deployment or acceptance is implied.
 
 ## Hard rules
 
