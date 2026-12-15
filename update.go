@@ -39,8 +39,7 @@ const (
 	updateLockName  = "update.lock"
 
 	defaultUpdateCheckHours = 24
-	maxReleaseDownloadBytes = 256 << 20
-	updateLockMaxAge        = 30 * time.Minute
+	maxReleaseDownloadBytes = 512 << 20
 )
 
 var (
@@ -279,20 +278,83 @@ func fetchReleaseBytes(rel *ghRelease, name string, maxBytes int64) ([]byte, err
 func interactiveSessionBusy() (bool, string) {
 	p := filepath.Join(filepath.Dir(configPath()), "session.lock")
 	data, err := os.ReadFile(p)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return false, ""
+	}
+	if err != nil {
+		return true, "cannot verify the current session lock"
 	}
 	var pid int
 	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &pid); err != nil || pid <= 0 {
-		return false, ""
+		return true, "invalid session lock; refusing to update"
 	}
-	if pid == os.Getpid() || !processAlive(pid) {
+	if !processAlive(pid) {
 		return false, ""
 	}
 	return true, fmt.Sprintf("another CCD session is running (PID %d); the launcher never replaces itself or the official client while a session is active — exit that session first", pid)
 }
 
+// Shared by CLI and GUI for their lifetime. Kernel locks are released on exit,
+// including a crash. Keep the inode in place, even when nobody holds it.
+func activityLock(exclusive bool) (func(), error) {
+	dir, err := ensureStateDir()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "activity.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockActivity(f, exclusive); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("another update is already running or a CCD client is active: %w", err)
+	}
+	return func() { _ = f.Close() }, nil
+}
+
+func updateAllowed(cfg *Config) error {
+	if busy, why := interactiveSessionBusy(); busy {
+		return errors.New(why)
+	}
+	if cfg != nil {
+		path, _ := leasePaths(cfg.localPort())
+		if lease, ok := readTunnelLease(path); ok {
+			if n := len(pruneHolders(lease.Holders, 0, lease.HolderStarts)); n != 0 {
+				return fmt.Errorf("shared tunnel currently in use by %d client(s); no tunnel is closed; exit before updating", n)
+			}
+		} else if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("unable to verify tunnel lease")
+		}
+	}
+	return nil
+}
+
+func beginUpdate(cfg *Config) (func(), error) {
+	unlock, err := acquireUpdateLock()
+	if err != nil {
+		return nil, err
+	}
+	if err := updateAllowed(cfg); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
 func acquireUpdateLock() (func(), error) {
+	release, err := activityLock(true)
+	if err != nil {
+		return nil, err
+	}
+	legacy, err := legacyUpdateLock()
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return func() { legacy(); release() }, nil
+}
+
+func legacyUpdateLock() (func(), error) {
 	dir, err := ensureStateDir()
 	if err != nil {
 		return nil, err
@@ -301,8 +363,11 @@ func acquireUpdateLock() (func(), error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
-			fmt.Fprintf(f, "%d %s\n", os.Getpid(), nowFunc().Format(time.RFC3339))
-			_ = f.Close()
+			_, writeErr := fmt.Fprintf(f, "%d %s\n", os.Getpid(), nowFunc().Format(time.RFC3339))
+			if closeErr := f.Close(); writeErr != nil || closeErr != nil {
+				_ = os.Remove(p)
+				return nil, errors.New("cannot write update lock")
+			}
 			return func() { _ = os.Remove(p) }, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
@@ -314,11 +379,7 @@ func acquireUpdateLock() (func(), error) {
 		if len(fields) > 0 {
 			fmt.Sscanf(fields[0], "%d", &pid)
 		}
-		stale := pid <= 0 || !processAlive(pid)
-		if st, err := os.Stat(p); err == nil && nowFunc().Sub(st.ModTime()) > updateLockMaxAge {
-			stale = true
-		}
-		if !stale {
+		if pid <= 0 || processAlive(pid) {
 			return nil, fmt.Errorf("another update is already running (PID %d, lock %s) — wait for it to finish", pid, p)
 		}
 		_ = os.Remove(p)
@@ -441,10 +502,12 @@ func runUpdateCheck(cfg *Config, log *Logger) int {
 
 // runSelfUpdate implements `ccd update`.
 func runSelfUpdate(cfg *Config, log *Logger) int {
-	if busy, why := interactiveSessionBusy(); busy {
-		outf("[!] %s\n", why)
+	unlock, err := beginUpdate(cfg)
+	if err != nil {
+		outf("[!] %v\n", err)
 		return 1
 	}
+	defer unlock()
 	if len(releaseSources(cfg)) == 0 {
 		outln("[!] no update source is configured; nothing to update from.")
 		outln("    set \"gitee_repo\" (or \"launcher_repo\" for a GitHub mirror) in ~/.ccd/config.json")
@@ -480,13 +543,6 @@ func runSelfUpdate(cfg *Config, log *Logger) int {
 		outln("    automatic downgrade is refused. Use the package manager or the offline installer if you really need an older build.")
 		return 1
 	}
-
-	unlock, err := acquireUpdateLock()
-	if err != nil {
-		outf("[!] %v\n", err)
-		return 1
-	}
-	defer unlock()
 
 	name, err := assetNameFor(runtime.GOOS, runtime.GOARCH, latest)
 	if err != nil {
@@ -556,6 +612,10 @@ func runSelfUpdate(cfg *Config, log *Logger) int {
 	outf("[+] SHA256 verified: %s (%d bytes)\n", gotSHA, size)
 
 	// 3. replace, verify, roll back on failure
+	if err := updateAllowed(cfg); err != nil {
+		outf("[!] %v\n", err)
+		return 1
+	}
 	previous, err := replaceLauncherBinary(target, staged)
 	if err != nil {
 		outf("[!] cannot replace %s: %v\n", target, err)
@@ -592,10 +652,12 @@ func runSelfUpdate(cfg *Config, log *Logger) int {
 
 // runRollback implements `ccd rollback`.
 func runRollback(cfg *Config, log *Logger) int {
-	if busy, why := interactiveSessionBusy(); busy {
-		outf("[!] %s\n", why)
+	unlock, err := beginUpdate(cfg)
+	if err != nil {
+		outf("[!] %v\n", err)
 		return 1
 	}
+	defer unlock()
 	target, err := selfBinaryPath()
 	if err != nil {
 		fail("%v", err)
@@ -624,14 +686,11 @@ func runRollback(cfg *Config, log *Logger) int {
 		outf("[!] the rollback copy is newer (%s) than the running launcher (%s) — that is an upgrade, use `ccd update`\n", prevVer, appVersion)
 		return 1
 	}
-	unlock, err := acquireUpdateLock()
-	if err != nil {
+	outf("[*] rolling launcher back %s -> %s\n", appVersion, prevVer)
+	if err := updateAllowed(cfg); err != nil {
 		outf("[!] %v\n", err)
 		return 1
 	}
-	defer unlock()
-
-	outf("[*] rolling launcher back %s -> %s\n", appVersion, prevVer)
 	if err := restoreLauncherBinary(target, previous); err != nil {
 		outf("[!] rollback failed: %v\n", err)
 		return 1

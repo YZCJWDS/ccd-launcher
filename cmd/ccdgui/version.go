@@ -5,3 +5,4 @@ package main
 // built for. A wrapper built without the flag stays "dev" and is rejected by
 // the packaging check.
 var buildVersion = "dev"
+var buildCommit = "dev"

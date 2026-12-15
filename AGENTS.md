@@ -4,6 +4,10 @@ This repository is the launcher only: a thin Go starter around the **official**
 CC Desk Tunnel client. It does not modify, repackage or re-implement official
 components. Read `README.md` first.
 
+2026-12-15: 1.6.3 is a local candidate. Published baseline 1.6.2, preservation
+commit ffb0894 (not proof of a historical binary match). Do not retarget tags.
+Keep operator records outside the public tree. No production acceptance is implied.
+
 ## Hard rules
 
 - Never commit a server address, TLS fingerprint, SSH host key, private key,
@@ -42,10 +46,19 @@ GOOS=linux   GOARCH=arm64 go build ./...
 Release (must match `appVersion` in `main.go`):
 
 ```bash
-python packaging/release.py build --version 1.6.0
-python packaging/release.py verify --dir release-1.6.0
-python packaging/build_packages.py --launcher-version 1.6.0   # offline packages
+python -B -m unittest discover -s packaging -p 'test_*.py'
+python -B packaging/release.py build --version 1.6.3
+python -B packaging/release.py verify --dir release-1.6.3
+python -B packaging/publish_release.py --version 1.6.3 --preflight-only
 ```
+
+Only build releases from a clean, fully committed, exactly tagged checkout.
+Commit stamps on all four binaries and signed BUILD_COMMIT must match. Use
+--publish only after separate approval. The workflow never auto-publishes.
+Fault injection requires an owned process handle, matching image, verified
+creation time and direct child or registered parent attribution.
+The launcher does not read admin.json. CCD-Admin's version observation is
+read-only on the server; all VPS maintenance remains outside the launcher.
 
 Status markers in reports are `PASS` / `FAIL` / `NOT_RUN` / `NOT_VERIFIED`.
 A successful cross-compile is not a successful run: an unrun platform is

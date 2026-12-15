@@ -64,6 +64,15 @@ type authKey struct {
 var stdin = bufio.NewReader(os.Stdin)
 
 func main() {
+	if len(os.Args) > 1 {
+		if len(os.Args) != 2 || os.Args[1] != "--record-server-version" {
+			fail("unknown administrator option")
+		}
+		if err := recordServerVersion(loadAdminConfig()); err != nil {
+			fail("%v", err)
+		}
+		return
+	}
 	fmt.Printf("%s %s — 设备授权管理端（仅在管理电脑运行；不内置任何私钥）\n", appName, appVersion)
 	cfg := loadAdminConfig()
 	if cfg == nil {
@@ -114,7 +123,7 @@ func menu(cfg *adminConfig) {
 // ---------- remote helpers ----------
 
 func sshArgs(cfg *adminConfig, remote string) []string {
-	args := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=15"}
+	args := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes"}
 	if cfg.SSHPort != "" && cfg.SSHPort != "22" {
 		args = append(args, "-p", cfg.SSHPort)
 	}

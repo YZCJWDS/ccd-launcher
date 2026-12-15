@@ -155,6 +155,73 @@ func checkLatestGitHub(repo string) (*ghRelease, error) {
 	return &rel, nil
 }
 
+// listReleases returns every release a source publishes (newest first is not
+// assumed; callers filter and compare versions).
+func listReleases(src releaseSource) ([]ghRelease, error) {
+	if !launcherRepoRe.MatchString(src.Repo) {
+		return nil, fmt.Errorf("%s repo %q is not an owner/repo pair", src.Kind, src.Repo)
+	}
+	var url string
+	switch src.Kind {
+	case "gitee":
+		url = strings.TrimRight(giteeAPIBase, "/") + "/repos/" + src.Repo + "/releases?per_page=100&direction=desc&sort=created"
+	case "github":
+		url = strings.TrimRight(githubAPIBase, "/") + "/repos/" + src.Repo + "/releases?per_page=100"
+	default:
+		return nil, fmt.Errorf("unknown update source %q", src.Kind)
+	}
+	body, err := apiGet(url, "application/json")
+	if err != nil {
+		return nil, err
+	}
+	var list []ghRelease
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("the %s release list is unreadable: %w", src.Kind, err)
+	}
+	return list, nil
+}
+
+// latestCompatRelease finds the newest independent compatibility release
+// (tag "compat-...") on any configured source. It is published separately from
+// launcher releases, so an official client update never needs a new launcher
+// build. When no compat release exists yet, the newest launcher release is used
+// for backward compatibility.
+func latestCompatRelease(cfg *Config) (*ghRelease, []string, error) {
+	sources := releaseSources(cfg)
+	if len(sources) == 0 {
+		return nil, nil, errors.New("no update source is configured")
+	}
+	var best *ghRelease
+	var warnings []string
+	for _, src := range sources {
+		list, err := listReleases(src)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v", src.Kind, err))
+			continue
+		}
+		for i := range list {
+			r := &list[i]
+			if r.Draft || r.Prerelease || !strings.HasPrefix(strings.TrimSpace(r.TagName), "compat-") {
+				continue
+			}
+			dropSourceArchives(r)
+			r.Source = src.Kind
+			if best == nil || r.TagName > best.TagName {
+				best = r
+			}
+		}
+	}
+	if best != nil {
+		return best, warnings, nil
+	}
+	rel, w2, err := checkLatestRelease(cfg)
+	warnings = append(warnings, w2...)
+	if err != nil {
+		return nil, warnings, err
+	}
+	return rel, warnings, nil
+}
+
 // checkLatestGitee lists the releases and picks the highest published version.
 // Gitee's /releases/latest may point at a prerelease, so it is not used.
 func checkLatestGitee(repo string) (*ghRelease, error) {

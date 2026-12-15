@@ -1,34 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Publish a signed CCD launcher release to Gitee and verify the download.
-
-The Gitee API is not the GitHub API: a release is created with
-POST /repos/{owner}/{repo}/releases and each file is uploaded separately with
-POST /repos/{owner}/{repo}/releases/{id}/attach_files (multipart). The download
-URL of an uploaded file is the one the API reports in
-assets[].browser_download_url.
-
-Authentication (never paste a token into a chat or a command line):
-  1. create a Gitee personal access token in the web UI (official flow), then
-  2. save it to ../secrets/gitee-token.txt with mode 600, or export GITEE_TOKEN,
-     or store it with `git credential approve` for host gitee.com.
-The token is read from the file/environment/credential helper and is never
-printed.
-
-Usage
------
-  python packaging/gitee_release.py publish --version 1.6.1
-  python packaging/gitee_release.py verify  --version 1.6.1
-"""
-
-import argparse
+"""Gitee transport only. All publication goes through publish_release.py."""
 import base64
-import getpass
-import hashlib
 import json
 import os
 import subprocess
-import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,29 +14,10 @@ REPO = os.path.dirname(LAUNCHER)
 DEFAULT_TOKEN_FILE = os.path.join(REPO, "secrets", "gitee-token.txt")
 DEFAULT_GITEE_REPO = "yzcjwds/ccd-launcher"
 API = "https://gitee.com/api/v5"
-REQUIRED = [
-    "ccd-{ver}-linux-amd64",
-    "ccd-{ver}-linux-arm64",
-    "ccd-{ver}-windows-amd64.exe",
-    "ccd-gui-{ver}-windows-amd64.exe",
-    "compat.json",
-    "compat.json.ed25519",
-    "SHA256SUMS",
-    "SHA256SUMS.ed25519",
-    "ccd-first-upgrade-{ver}.sh",
-]
 
 
 class GiteeError(Exception):
     pass
-
-
-def sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def resolve_token(token_file: str) -> str:
@@ -123,7 +80,7 @@ def find_release(repo: str, tag: str, token: str):
     return None
 
 
-def create_release(repo: str, tag: str, version: str, token: str):
+def create_release(repo: str, tag: str, version: str, token: str, *, commit: str):
     payload = {
         "access_token": token,
         "tag_name": tag,
@@ -136,7 +93,7 @@ def create_release(repo: str, tag: str, version: str, token: str):
             "首次升级：下载 ccd-first-upgrade-" + version + ".sh 并校验其 SHA256 后执行。\n"
             "之后：ccd update --check && ccd update"
         ),
-        "target_commitish": "main",
+        "target_commitish": commit,
         "prerelease": False,
     }
     status, body = api("POST", f"/repos/{repo}/releases", token, payload=payload)
@@ -174,113 +131,5 @@ def upload_asset(repo: str, release_id: int, path: str, token: str):
     raise GiteeError(f"upload of {name} failed: HTTP {status} {text[:300]!r}")
 
 
-def local_files(release_dir: str, version: str):
-    files = []
-    for name in REQUIRED:
-        p = os.path.join(release_dir, name.format(ver=version))
-        if not os.path.isfile(p):
-            raise GiteeError(f"missing release artifact: {p}")
-        files.append(p)
-    return files
-
-
-def publish(args) -> int:
-    token = resolve_token(args.token_file)
-    repo = args.repo
-    tag = f"v{args.version}"
-    release_dir = os.path.abspath(args.dir or os.path.join(LAUNCHER, f"release-{args.version}"))
-    files = local_files(release_dir, args.version)
-
-    # Never publish an unsigned release.
-    verify = subprocess.run(
-        [sys.executable, os.path.join(LAUNCHER, "packaging", "release.py"), "verify", "--dir", release_dir],
-        capture_output=True, text=True,
-    )
-    if verify.returncode != 0:
-        raise GiteeError("the local release directory does not verify:\n" + verify.stdout + verify.stderr)
-    print("[+] local signatures and digests verified")
-
-    rel = create_release(repo, tag, args.version, token)
-    print(f"[+] release {tag} id={rel['id']}")
-    existing = {a.get("name") for a in (rel.get("assets") or [])}
-    for path in files:
-        name = os.path.basename(path)
-        if name in existing:
-            print(f"[=] {name} already attached")
-            continue
-        upload_asset(repo, rel["id"], path, token)
-        print(f"[+] uploaded {name} ({os.path.getsize(path)} bytes)")
-
-    # Re-read the release and require every file to be listed.
-    rel = find_release(repo, tag, token) or {}
-    assets = {a.get("name"): a for a in (rel.get("assets") or [])}
-    missing = [os.path.basename(p) for p in files if os.path.basename(p) not in assets]
-    if missing:
-        raise GiteeError(f"the release is missing assets after upload: {missing}")
-    print(f"[+] all {len(files)} assets are listed on the release")
-    verify_downloads(repo, tag, files, assets)
-    return 0
-
-
-def verify(args) -> int:
-    # A public repository can be read without a token.
-    token = ""
-    repo = args.repo
-    tag = f"v{args.version}"
-    release_dir = os.path.abspath(args.dir or os.path.join(LAUNCHER, f"release-{args.version}"))
-    files = local_files(release_dir, args.version)
-    rel = find_release(repo, tag, token)
-    if not rel:
-        raise GiteeError(f"release {tag} not found on {repo}")
-    assets = {a.get("name"): a for a in (rel.get("assets") or [])}
-    verify_downloads(repo, tag, files, assets)
-    return 0
-
-
-def verify_downloads(repo: str, tag: str, files, assets) -> None:
-    print(f"[*] downloading every asset of {tag} back from Gitee and comparing SHA256 ...")
-    bad = 0
-    for path in files:
-        name = os.path.basename(path)
-        a = assets.get(name)
-        if not a:
-            print(f"  FAIL  {name}: not listed")
-            bad += 1
-            continue
-        url = a.get("browser_download_url") or f"https://gitee.com/{repo}/releases/download/{tag}/{name}"
-        req = urllib.request.Request(url, headers={"User-Agent": "ccd-release-verifier"})
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            data = resp.read()
-        got = hashlib.sha256(data).hexdigest()
-        want = sha256_file(path)
-        ok = got == want
-        print(f"  {'OK  ' if ok else 'FAIL'}  {name}  {got}")
-        bad += 0 if ok else 1
-    if bad:
-        raise GiteeError(f"{bad} downloaded asset(s) do not match the local signed files")
-    print("[+] every downloaded asset matches the local signed file")
-
-
-def parse_args(argv=None):
-    p = argparse.ArgumentParser(description="Publish a signed CCD launcher release to Gitee")
-    sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("publish", "verify"):
-        s = sub.add_parser(name)
-        s.add_argument("--version", required=True)
-        s.add_argument("--repo", default=DEFAULT_GITEE_REPO)
-        s.add_argument("--dir", default="")
-        s.add_argument("--token-file", default=DEFAULT_TOKEN_FILE)
-    return p.parse_args(argv)
-
-
-def main() -> int:
-    args = parse_args()
-    return publish(args) if args.cmd == "publish" else verify(args)
-
-
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except GiteeError as e:
-        print(f"[!] {e}", file=sys.stderr)
-        sys.exit(1)
+    raise SystemExit("Single-platform publishing is disabled. Use publish_release.py.")

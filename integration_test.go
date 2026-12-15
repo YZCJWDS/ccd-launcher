@@ -34,6 +34,41 @@ import (
 
 // ---------- mock sources ----------
 
+// A mock must be pinned by the harness while its real parent is still alive.
+// Tickets are discovery hints only. The harness checks both OS identities
+// before acknowledging; an unacknowledged mock exits without doing any work.
+const mockRegistrationSource = `package main
+
+import (
+	"os"
+	"strconv"
+	"time"
+)
+
+func awaitFile(path string) {
+	for deadline := time.Now().Add(10*time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10*time.Millisecond)
+	}
+	os.Exit(125)
+}
+
+func register(role string) {
+	dir := os.Getenv("MOCK_REGISTRY")
+	if dir == "" {
+		os.Exit(125)
+	}
+	f, err := os.CreateTemp(dir, role+"-"+strconv.Itoa(os.Getpid())+"-")
+	if err != nil {
+		os.Exit(125)
+	}
+	f.Close()
+	awaitFile(f.Name()+".ok")
+}
+`
+
 const mockSSHSource = `package main
 
 import (
@@ -41,6 +76,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,6 +122,11 @@ func broken() bool {
 }
 
 func main() {
+	if os.Getenv("MOCK_DIRECT_SSH") == "1" {
+		awaitFile(filepath.Join(os.Getenv("MOCK_REGISTRY"), "direct.ready"))
+	} else {
+		register("ssh")
+	}
 	logStart()
 	if os.Getenv("MOCK_SSH_FAIL") != "" || failOnce() {
 		fmt.Fprintln(os.Stderr, "mock ssh: could not resolve hostname")
@@ -98,7 +139,8 @@ func main() {
 		}
 	}
 	parts := strings.Split(spec, ":")
-	if len(parts) != 4 {
+	if len(parts) != 4 || spec != os.Getenv("MOCK_FORWARD") ||
+		os.Args[len(os.Args)-1] != "ccd-tunnel@mock.invalid" {
 		fmt.Fprintln(os.Stderr, "mock ssh: unusable -L specification: "+spec)
 		os.Exit(2)
 	}
@@ -188,6 +230,9 @@ func main() {
 		fmt.Println("ccdt v" + version())
 		return
 	}
+	if os.Getenv("MOCK_CCDT_HOLD") != "" {
+		register("ccdt")
+	}
 	cwd, _ := os.Getwd()
 	data, err := json.Marshal(map[string]interface{}{
 		"argv": args,
@@ -230,11 +275,21 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"time"
 )
 
 func main() {
+	ready := filepath.Join(os.Getenv("MOCK_REGISTRY"), "handoff.ready")
+	if os.Getenv("MOCK_GUI_CHILD") == "1" {
+		register("handoff")
+		if err := os.WriteFile(ready, nil, 0o600); err != nil {
+			os.Exit(125)
+		}
+	} else {
+		register("gui")
+	}
 	if p := os.Getenv("MOCK_GUI_LOG"); p != "" {
 		if f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 			fmt.Fprintf(f, "start pid=%d ppid=%d argv=%v\n", os.Getpid(), os.Getppid(), os.Args[1:])
@@ -250,8 +305,12 @@ func main() {
 		child := exec.Command(os.Args[0], os.Args[1:]...)
 		child.Env = append(os.Environ(),
 			"MOCK_GUI_HANDOFF=",
+			"MOCK_GUI_CHILD=1",
 			"MOCK_GUI_LIFETIME_MS="+os.Getenv("MOCK_GUI_HANDOFF_MS"))
-		_ = child.Start()
+		if err := child.Start(); err != nil {
+			os.Exit(125)
+		}
+		awaitFile(ready)
 	}
 	os.Exit(0)
 }
@@ -318,6 +377,10 @@ func buildAll(t *testing.T) {
 				buildErr = err
 				return
 			}
+			if err := os.WriteFile(filepath.Join(srcDir, "register.go"), []byte(mockRegistrationSource), 0o600); err != nil {
+				buildErr = err
+				return
+			}
 			if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module "+m.name+"\n\ngo 1.27\n"), 0o600); err != nil {
 				buildErr = err
 				return
@@ -351,8 +414,11 @@ func runGo(dir string, args ...string) (string, error) {
 // ---------- harness ----------
 
 type harness struct {
-	t   *testing.T
+	t    *testing.T
 	root string
+
+	procMu    sync.Mutex
+	processes []*harnessProcess
 
 	home        string
 	appData     string
@@ -388,7 +454,10 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	buildAll(t)
 
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := &harness{
 		t:           t,
 		root:        root,
@@ -411,20 +480,22 @@ func newHarness(t *testing.T) *harness {
 	}
 
 	// the mock ssh must be discovered where the launcher looks for ssh
-	sshDir := filepath.Join(h.binDir)
 	if runtime.GOOS == "windows" {
-		sshDir = filepath.Join(h.winDir, "System32", "OpenSSH")
-		if err := os.MkdirAll(sshDir, 0o755); err != nil {
-			t.Fatal(err)
+		// findSSH prefers this absolute path even with a private WINDIR.
+		if _, err := os.Stat(`C:\Program Files\Git\usr\bin\ssh.exe`); !os.IsNotExist(err) {
+			t.Fatal("cannot isolate the mock ssh from Git for Windows ssh")
 		}
 	}
-	if err := copyFile(mockSSHEx, filepath.Join(sshDir, exeName("ssh"))); err != nil {
+	if err := copyFile(launcherEx, h.launcherPath()); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyFile(mockCcdtEx, filepath.Join(h.binDir, exeName("ccdt"))); err != nil {
+	if err := copyFile(mockSSHEx, h.sshPath()); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyFile(mockGUIEx, filepath.Join(h.binDir, "CC Desk Tunnel"+exeSuffix())); err != nil {
+	if err := copyFile(mockCcdtEx, h.ccdtPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile(mockGUIEx, h.guiPath()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -468,17 +539,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.writeCcdtSettings(h.certFP)
 
-	// A test that fails half-way can leave a mock GUI or a mock ssh running;
-	// they hold locks on the temporary binaries and would break t.TempDir's
-	// cleanup. This runs before that cleanup because it is registered later.
-	t.Cleanup(func() {
-		h.killMockGUIs()
-		for _, pid := range h.sshPIDs() {
-			if pid > 0 && processAlive(pid) {
-				killHard(pid)
-			}
-		}
-	})
+	h.watchMocks()
 
 	return h
 }
@@ -499,6 +560,7 @@ func (h *harness) writeConfig(certFP string) {
 		"release_repo":          "sun168567/cc-desk-tunnel",
 		"release_version":       h.mockVersion,
 		"setup_state":           "ready",
+		"update_check":          false,
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -535,9 +597,11 @@ func (h *harness) env(extra map[string]string) []string {
 		"LOCALAPPDATA":      h.localApp,
 		"WINDIR":            h.winDir,
 		"PATH":              h.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"CCD_GUI_PATH":      filepath.Join(h.binDir, "CC Desk Tunnel"+exeSuffix()),
+		"CCD_GUI_PATH":      h.guiPath(),
 		"CCD_NO_GUI_DIALOG": "1",
 		"MOCK_SSH_LOG":      h.sshLog,
+		"MOCK_REGISTRY":     h.registryDir(),
+		"MOCK_FORWARD":      "127.0.0.1:" + h.localPort + ":127.0.0.1:" + h.serverPort,
 		"MOCK_CCDT_LOG":     h.ccdtLog,
 		"MOCK_CCDT_RECORD":  h.ccdtRecord,
 		"MOCK_CCDT_VERSION": h.mockVersion,
@@ -562,7 +626,7 @@ func (h *harness) env(extra map[string]string) []string {
 }
 
 func (h *harness) command(dir string, extra map[string]string, args ...string) *exec.Cmd {
-	c := exec.Command(launcherEx, args...)
+	c := exec.Command(h.launcherPath(), args...)
 	c.Dir = dir
 	c.Env = h.env(extra)
 	return c
@@ -579,7 +643,7 @@ func (h *harness) run(dir string, extra map[string]string, args ...string) resul
 	c := h.command(dir, extra, args...)
 	var out, errb bytes.Buffer
 	c.Stdout, c.Stderr = &out, &errb
-	err := c.Run()
+	err := <-h.start(c, "launcher")
 	code := 0
 	if ee, ok := err.(*exec.ExitError); ok {
 		code = ee.ExitCode()
@@ -625,26 +689,37 @@ func (h *harness) sshStarts() int {
 	return len(strings.Split(strings.TrimSpace(string(data)), "\n"))
 }
 
-func (h *harness) sshPIDs() []int {
+func (h *harness) liveSSH() []*harnessProcess {
 	h.t.Helper()
-	data, err := os.ReadFile(h.sshLog)
-	if err != nil {
-		return nil
-	}
-	var pids []int
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		for _, f := range strings.Fields(line) {
-			if strings.HasPrefix(f, "pid=") {
-				n, _ := strconv.Atoi(strings.TrimPrefix(f, "pid="))
-				pids = append(pids, n)
-			}
+	var live []*harnessProcess
+	for _, p := range h.owned() {
+		if p.role == "ssh" && h.alive(p) {
+			live = append(live, p)
 		}
 	}
-	return pids
+	return live
+}
+
+func (h *harness) assertNoSSH() {
+	h.t.Helper()
+	if live := h.liveSSH(); len(live) != 0 {
+		h.t.Fatalf("mock ssh %d survived cleanup", live[0].proc.Pid)
+	}
 }
 
 func (h *harness) leasePath() string {
 	return filepath.Join(h.home, ".ccd", "tunnel-"+h.localPort+".json")
+}
+
+func (h *harness) launcherPath() string { return filepath.Join(h.binDir, exeName("ccd")) }
+func (h *harness) guiPath() string      { return filepath.Join(h.binDir, exeName("CC Desk Tunnel")) }
+
+func (h *harness) ccdtPath() string {
+	if runtime.GOOS == "linux" {
+		// Discovery checks this before the system-wide desktop installation.
+		return filepath.Join(h.home, ".local", "bin", "ccdt")
+	}
+	return filepath.Join(h.binDir, exeName("ccdt"))
 }
 
 // sshPath is where the harness installed the mock ssh — exactly where the
@@ -719,11 +794,7 @@ func TestIntegrationLaunchFlows(t *testing.T) {
 			if _, err := os.Stat(h.leasePath()); !os.IsNotExist(err) {
 				t.Fatalf("the lease must be removed after the last holder exits (err=%v)", err)
 			}
-			for _, pid := range h.sshPIDs() {
-				if processAlive(pid) {
-					t.Fatalf("tunnel process %d survived the last holder", pid)
-				}
-			}
+			h.assertNoSSH()
 		})
 	}
 }
@@ -808,11 +879,7 @@ func TestIntegrationSSHFailureNeverStartsTheClient(t *testing.T) {
 	if !strings.Contains(res.stdout+res.stderr, "ssh exited") {
 		t.Fatalf("expected an ssh-exit diagnostic, got:\n%s\n%s", res.stdout, res.stderr)
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("the failed ssh child %d was left running", pid)
-		}
-	}
+	h.assertNoSSH()
 }
 
 func TestIntegrationFingerprintMismatchNeverStartsTheClient(t *testing.T) {
@@ -832,11 +899,7 @@ func TestIntegrationFingerprintMismatchNeverStartsTheClient(t *testing.T) {
 		!strings.Contains(res.stdout+res.stderr, "different server certificate") {
 		t.Fatalf("expected a fingerprint diagnostic, got:\n%s\n%s", res.stdout, res.stderr)
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("the tunnel child %d was left running after a mismatch", pid)
-		}
-	}
+	h.assertNoSSH()
 }
 
 func TestIntegrationServerPassthroughIsRefused(t *testing.T) {
@@ -893,14 +956,12 @@ func TestIntegrationExistingHealthyTunnelIsReusedAndLeftAlone(t *testing.T) {
 		"127.0.0.1:"+h.localPort+":127.0.0.1:"+h.serverPort,
 		"-i", filepath.Join(h.home, ".ssh", "ccd_tunnel_ed25519"),
 		"ccd-tunnel@mock.invalid")
-	ssh.Env = h.env(map[string]string{"MOCK_SSH_LOG": ""}) // do not count this one as a launcher start
-	if err := ssh.Start(); err != nil {
+	ssh.Env = h.env(map[string]string{"MOCK_SSH_LOG": "", "MOCK_DIRECT_SSH": "1"})
+	h.start(ssh, "direct-ssh")
+	forward := h.directChild(ssh, "direct-ssh")
+	if err := os.WriteFile(filepath.Join(h.registryDir(), "direct.ready"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = ssh.Process.Kill()
-		_, _ = ssh.Process.Wait()
-	})
 	waitFor(t, "the external forward to accept connections", 10*time.Second, func() bool {
 		c, err := net.DialTimeout("tcp", "127.0.0.1:"+h.localPort, 500*time.Millisecond)
 		if err != nil {
@@ -917,7 +978,7 @@ func TestIntegrationExistingHealthyTunnelIsReusedAndLeftAlone(t *testing.T) {
 	if !strings.Contains(res.stdout, "reusing it") {
 		t.Fatalf("expected the external tunnel to be reused, got:\n%s", res.stdout)
 	}
-	if !processAlive(ssh.Process.Pid) {
+	if !h.alive(forward) {
 		t.Fatal("a tunnel this launcher did not start must never be terminated")
 	}
 	if _, err := os.Stat(h.leasePath()); !os.IsNotExist(err) {
@@ -953,11 +1014,7 @@ func TestIntegrationTwoConcurrentLaunchersShareOneTunnel(t *testing.T) {
 	if _, err := os.Stat(h.leasePath()); !os.IsNotExist(err) {
 		t.Fatal("the lease must be removed once the last holder exits")
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("tunnel process %d survived the last holder", pid)
-		}
-	}
+	h.assertNoSSH()
 }
 
 func TestIntegrationGUIAndCLIShareTheTunnel(t *testing.T) {
@@ -969,11 +1026,7 @@ func TestIntegrationGUIAndCLIShareTheTunnel(t *testing.T) {
 	gui := h.command(h.projectDir, map[string]string{"MOCK_GUI_LIFETIME_MS": "60000"}, "-gui")
 	var guiOut bytes.Buffer
 	gui.Stdout, gui.Stderr = &guiOut, &guiOut
-	if err := gui.Start(); err != nil {
-		t.Fatal(err)
-	}
-	guiDone := make(chan error, 1)
-	go func() { guiDone <- gui.Wait() }()
+	guiDone := h.start(gui, "launcher")
 
 	waitFor(t, "the GUI to start", 30*time.Second, func() bool {
 		data, err := os.ReadFile(h.guiLog)
@@ -1004,28 +1057,22 @@ func TestIntegrationGUIAndCLIShareTheTunnel(t *testing.T) {
 		}
 		return !strings.Contains(string(data), fmt.Sprint(os.Getpid()))
 	})
-	for _, pid := range h.sshPIDs() {
-		if !processAlive(pid) {
-			t.Fatal("the tunnel must survive while the GUI still holds it")
-		}
+	if len(h.liveSSH()) != 1 {
+		t.Fatal("the tunnel must survive while the GUI still holds it")
 	}
 
 	// now the GUI exits: the last holder closes the tunnel
-	killMockGUI(t, h)
+	h.stopMocks("gui")
 	select {
 	case err := <-guiDone:
 		if err != nil {
 			t.Fatalf("the GUI launcher exited with %v\n%s", err, guiOut.String())
 		}
 	case <-time.After(30 * time.Second):
-		_ = gui.Process.Kill()
+		h.stopLauncher(gui)
 		t.Fatalf("the GUI launcher did not exit after the GUI closed\n%s", guiOut.String())
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("tunnel process %d survived the last holder", pid)
-		}
-	}
+	h.assertNoSSH()
 	if _, err := os.Stat(h.leasePath()); !os.IsNotExist(err) {
 		t.Fatal("the lease must be removed once the last holder exits")
 	}
@@ -1043,11 +1090,7 @@ func TestIntegrationGUIHandoffKeepsTheTunnelAlive(t *testing.T) {
 	}, "-gui")
 	var guiOut bytes.Buffer
 	gui.Stdout, gui.Stderr = &guiOut, &guiOut
-	if err := gui.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- gui.Wait() }()
+	done := h.start(gui, "launcher")
 
 	// the first GUI process exits immediately and hands off to a second one
 	waitFor(t, "the handoff child", 30*time.Second, func() bool {
@@ -1066,37 +1109,8 @@ func TestIntegrationGUIHandoffKeepsTheTunnelAlive(t *testing.T) {
 			t.Fatalf("the GUI launcher exited with %v\n%s", err, guiOut.String())
 		}
 	case <-time.After(60 * time.Second):
-		_ = gui.Process.Kill()
+		h.stopLauncher(gui)
 		t.Fatalf("the launcher never exited after the GUI fully closed\n%s", guiOut.String())
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("tunnel process %d survived the last holder", pid)
-		}
-	}
-}
-
-func killMockGUI(t *testing.T, h *harness) {
-	t.Helper()
-	if !h.killMockGUIs() {
-		t.Fatal("the mock GUI log is missing, so no GUI process could be stopped")
-	}
-}
-
-func (h *harness) killMockGUIs() bool {
-	data, err := os.ReadFile(h.guiLog)
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		for _, f := range strings.Fields(line) {
-			if strings.HasPrefix(f, "pid=") {
-				pid, _ := strconv.Atoi(strings.TrimPrefix(f, "pid="))
-				if pid > 0 && processAlive(pid) {
-					killHard(pid)
-				}
-			}
-		}
-	}
-	return true
+	h.assertNoSSH()
 }

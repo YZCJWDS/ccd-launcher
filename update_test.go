@@ -576,8 +576,9 @@ func TestRollbackRestoresPreviousBinary(t *testing.T) {
 	if err := os.WriteFile(target+".prev", fakeBinaryContent("1.6.0"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	oldVersion := appVersion
 	appVersion = "1.7.0"
-	t.Cleanup(func() { appVersion = "1.6.0" })
+	t.Cleanup(func() { appVersion = oldVersion })
 
 	if code := runRollback(updateCfg(), nil); code != 0 {
 		t.Fatalf("rollback failed with %d:\n%s", code, buf.String())

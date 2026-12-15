@@ -57,7 +57,8 @@ const (
 // appVersion is a variable (not a constant) so a test or a release build can
 // stamp it with -ldflags "-X main.appVersion=x.y.z"; the packaging script reads
 // the value from this declaration.
-var appVersion = "1.6.1"
+var appVersion = "1.6.3"
+var buildCommit = "dev"
 
 type Config struct {
 	SSHMode         string `json:"ssh_mode"` // "ssh" | "direct"
@@ -168,13 +169,21 @@ func main() {
 		fmt.Print(usage())
 		return
 	case actVersion:
-		fmt.Printf("%s %s (%s/%s)\n", appName, appVersion, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("%s %s (%s/%s) commit=%s\n", appName, appVersion, runtime.GOOS, runtime.GOARCH, buildCommit)
 		return
 	case actSessions:
 		// keep the official --json output on stdout clean
 		out = os.Stderr
 	}
 
+	// Even --debug must not write logs, locks or config during preview.
+	if opts.action == actUpdate && opts.upgradePlan {
+		cfg, _ := loadConfig()
+		if cfg == nil {
+			cfg = defaultConfig()
+		}
+		os.Exit(runUpgradePlan(cfg, opts))
+	}
 	log := newLogger(stateDirFunc(), opts.debug)
 	log.logf("ccd %s starting action=%s argv=%q", appVersion, opts.action, os.Args[1:])
 
@@ -200,7 +209,13 @@ func main() {
 		if cfg == nil {
 			cfg = defaultConfig()
 		}
-		if err := installCcdt(cfg); err != nil {
+		unlock, err := beginUpdate(cfg)
+		if err != nil {
+			fail("%v", err)
+		}
+		err = installCcdt(cfg)
+		unlock()
+		if err != nil {
 			fail("ccdt install failed: %v", err)
 		}
 		reportCcdt(cfg)
@@ -219,6 +234,8 @@ func main() {
 			cfg = defaultConfig()
 		}
 		switch {
+		case opts.upgradeAll, opts.upgradeResume, opts.upgradeRollback:
+			os.Exit(runCoordinated(cfg, opts))
 		case opts.clientUpdate:
 			os.Exit(runClientUpdate(cfg, log, opts))
 		case opts.updateCheck:
@@ -231,6 +248,13 @@ func main() {
 		os.Exit(runRollback(cfg, log))
 	}
 
+	if opts.needsTunnel() {
+		release, err := activityLock(false)
+		if err != nil {
+			fail("%v", err)
+		}
+		defer release() // os.Exit also releases the kernel handle.
+	}
 	// Low-frequency, non-blocking update bookkeeping. It never prints from the
 	// background, never waits for the network and never changes the outcome of
 	// this run: an unreachable GitHub must not affect a working version.
@@ -754,7 +778,17 @@ func installFromOfflineArchive(archivePath string) error {
 // installed client with an older one and never runs on its own: this is only
 // reached from an explicit `-install-ccdt`.
 func installCcdt(cfg *Config) error {
-	if curPath, curVer, found := findCcdtFunc(); found && curVer != "" {
+	ic := detectClientsFunc()
+	if cliSharedWithGUI(ic) {
+		if ic.CLIVer == cfg.ExpectedCcdtVer && ic.CLIVer != "" {
+			return nil
+		}
+		return errors.New("the desktop client owns the CLI; use ccd update --client to preserve the link")
+	}
+	if ic.CLIPath != "" && ic.CLIVer == "" {
+		return errors.New("installed CLI version unknown; refusing replacement")
+	}
+	if curPath, curVer := ic.CLIPath, ic.CLIVer; curVer != "" {
 		if cmp, ok := compareVersions(curVer, cfg.ExpectedCcdtVer); ok {
 			if cmp == 0 {
 				fmt.Printf("[i] official ccdt %s is already installed (%s) — nothing to do.\n", curVer, curPath)
@@ -767,6 +801,16 @@ func installCcdt(cfg *Config) error {
 	}
 	if cfg.ReleaseVersion != cfg.ExpectedCcdtVer {
 		return fmt.Errorf("refusing to install: release_version %s and expected_ccdt_version %s differ, so the official manifest and the pinned version would not match — fix one of them with `ccd -setup`", cfg.ReleaseVersion, cfg.ExpectedCcdtVer)
+	}
+	m, _ := loadCompat()
+	if m == nil || cfg.ReleaseRepo != defaultRepo {
+		return errors.New("a trusted compatibility manifest and the official repository are required")
+	}
+	if _, err := approvedVersion(m, cfg.ExpectedCcdtVer); err != nil {
+		return err
+	}
+	if ic.GUIPath != "" && ic.GUIVer != cfg.ExpectedCcdtVer {
+		return errors.New("the desktop version differs; use a coordinated client update")
 	}
 	if archiveName, err := expectedArchiveName(runtime.GOOS, runtime.GOARCH, cfg.ExpectedCcdtVer); err == nil {
 		if archivePath, sha, found, oerr := findOfflineCcdtInDirs(archiveName, offlineSearchDirs()); oerr != nil {

@@ -62,12 +62,7 @@ func (h *harness) startGUI(extra map[string]string) (*exec.Cmd, chan error, *byt
 	c := h.command(h.projectDir, h.faultEnv(extra), "-gui")
 	buf := &bytes.Buffer{}
 	c.Stdout, c.Stderr = buf, buf
-	if err := c.Start(); err != nil {
-		h.t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- c.Wait() }()
-	return c, done, buf
+	return c, h.start(c, "launcher"), buf
 }
 
 // waitGUIStarted waits until the official GUI really runs — not merely until
@@ -87,15 +82,6 @@ func (h *harness) waitTunnelCount(n int, d time.Duration) {
 	})
 }
 
-func (h *harness) killSSHPIDs() {
-	h.t.Helper()
-	for _, pid := range h.sshPIDs() {
-		if pid > 0 && processAlive(pid) {
-			killHard(pid)
-		}
-	}
-}
-
 // ---------- 1: the ssh child dies during a live session ----------
 
 func TestFaultSSHDiesDuringASessionAndIsRebuilt(t *testing.T) {
@@ -103,26 +89,22 @@ func TestFaultSSHDiesDuringASessionAndIsRebuilt(t *testing.T) {
 	c, done, out := h.startGUI(map[string]string{"MOCK_GUI_LIFETIME_MS": "60000"})
 	h.waitGUIStarted()
 
-	h.killSSHPIDs()
+	h.stopMocks("ssh")
 
 	// the supervisor must rebuild the forward without disturbing the session
 	h.waitTunnelCount(2, 60*time.Second)
 
-	killMockGUI(t, h)
+	h.stopMocks("gui")
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("the launcher exited with %v\n%s", err, out.String())
 		}
 	case <-time.After(60 * time.Second):
-		_ = c.Process.Kill()
+		h.stopLauncher(c)
 		t.Fatalf("the launcher never exited\n%s", out.String())
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("tunnel process %d survived the last holder\n%s", pid, out.String())
-		}
-	}
+	h.assertNoSSH()
 }
 
 // ---------- 2 / 4: the forward listens but the backend is unreachable ----------
@@ -144,14 +126,14 @@ func TestFaultForwardListensButBackendIsUnreachable(t *testing.T) {
 			res.code, res.stdout, res.stderr)
 	}
 
-	killMockGUI(t, h)
+	h.stopMocks("gui")
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("the launcher exited with %v\n%s", err, out.String())
 		}
 	case <-time.After(60 * time.Second):
-		_ = c.Process.Kill()
+		h.stopLauncher(c)
 		t.Fatalf("the launcher never exited\n%s", out.String())
 	}
 }
@@ -173,11 +155,7 @@ func TestFaultBackendHealthFails(t *testing.T) {
 		!strings.Contains(res.stdout+res.stderr, "unhealthy") {
 		t.Fatalf("expected an unhealthy diagnostic, got:\n%s\n%s", res.stdout, res.stderr)
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("tunnel process %d was left running", pid)
-		}
-	}
+	h.assertNoSSH()
 
 	// the backend becomes available again: the very next run must succeed
 	atomic.StoreInt32(&h.unhealthy, 0)
@@ -195,7 +173,7 @@ func TestFaultRecoveryAfterSeveralFailedReconnects(t *testing.T) {
 	c, done, out := h.startGUI(map[string]string{"MOCK_GUI_LIFETIME_MS": "120000"})
 	h.waitGUIStarted()
 
-	h.killSSHPIDs()
+	h.stopMocks("ssh")
 	h.queueStartFailures(2) // the next two rebuild attempts fail
 
 	waitFor(t, "the queued rebuild failures to be consumed", 120*time.Second, func() bool {
@@ -204,14 +182,14 @@ func TestFaultRecoveryAfterSeveralFailedReconnects(t *testing.T) {
 	})
 	h.waitTunnelCount(4, 120*time.Second) // 1 initial + 2 failed + 1 that worked
 
-	killMockGUI(t, h)
+	h.stopMocks("gui")
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("the launcher exited with %v\n%s", err, out.String())
 		}
 	case <-time.After(60 * time.Second):
-		_ = c.Process.Kill()
+		h.stopLauncher(c)
 		t.Fatalf("the launcher never exited\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "自动重建") {
@@ -236,7 +214,7 @@ func TestFaultTwoClientsNoticeTheFailureSimultaneously(t *testing.T) {
 		t.Fatalf("both clients must share one tunnel, got %d starts", got)
 	}
 
-	h.killSSHPIDs()
+	h.stopMocks("ssh")
 	h.waitTunnelCount(2, 90*time.Second)
 	// the exclusivity window must keep the second client from rebuilding too
 	time.Sleep(8 * time.Second)
@@ -244,7 +222,7 @@ func TestFaultTwoClientsNoticeTheFailureSimultaneously(t *testing.T) {
 		t.Fatalf("only one client may rebuild the tunnel, got %d starts", got)
 	}
 
-	killMockGUI(t, h)
+	h.stopMocks("gui")
 	for i, pair := range []struct {
 		c    *exec.Cmd
 		done chan error
@@ -256,15 +234,11 @@ func TestFaultTwoClientsNoticeTheFailureSimultaneously(t *testing.T) {
 				t.Fatalf("launcher %d exited with %v\n%s", i, err, pair.out.String())
 			}
 		case <-time.After(60 * time.Second):
-			_ = pair.c.Process.Kill()
+			h.stopLauncher(pair.c)
 			t.Fatalf("launcher %d never exited\n%s", i, pair.out.String())
 		}
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("tunnel process %d survived the last holder\n%s\n%s", pid, out1.String(), out2.String())
-		}
-	}
+	h.assertNoSSH()
 }
 
 // ---------- 8: a new client joins while the tunnel is being rebuilt ----------
@@ -274,7 +248,7 @@ func TestFaultNewClientJoinsDuringReconnect(t *testing.T) {
 	c, done, out := h.startGUI(map[string]string{"MOCK_GUI_LIFETIME_MS": "90000"})
 	h.waitGUIStarted()
 
-	h.killSSHPIDs()
+	h.stopMocks("ssh")
 	h.setBroken(true) // the supervisor's rebuild attempts keep failing
 	time.Sleep(7 * time.Second)
 
@@ -286,21 +260,17 @@ func TestFaultNewClientJoinsDuringReconnect(t *testing.T) {
 			res.code, res.stdout, res.stderr)
 	}
 
-	killMockGUI(t, h)
+	h.stopMocks("gui")
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("the launcher exited with %v\n%s", err, out.String())
 		}
 	case <-time.After(60 * time.Second):
-		_ = c.Process.Kill()
+		h.stopLauncher(c)
 		t.Fatalf("the launcher never exited\n%s", out.String())
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("tunnel process %d survived the last holder\n%s", pid, out.String())
-		}
-	}
+	h.assertNoSSH()
 }
 
 // ---------- 7: the last client exits while a reconnect is in flight ----------
@@ -310,47 +280,44 @@ func TestFaultLastClientExitsDuringReconnect(t *testing.T) {
 	c, done, out := h.startGUI(map[string]string{"MOCK_GUI_LIFETIME_MS": "90000"})
 	h.waitGUIStarted()
 
-	h.killSSHPIDs()
+	h.stopMocks("ssh")
 	h.setBroken(true)
 	time.Sleep(7 * time.Second) // the supervisor is retrying
 
-	killMockGUI(t, h)
+	h.stopMocks("gui")
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("the launcher exited with %v\n%s", err, out.String())
 		}
 	case <-time.After(60 * time.Second):
-		_ = c.Process.Kill()
+		h.stopLauncher(c)
 		t.Fatalf("a user exit during a reconnect must not hang\n%s", out.String())
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("no tunnel may be left behind after the last holder exits (pid %d)\n%s", pid, out.String())
-		}
-	}
+	h.assertNoSSH()
 }
 
 // ---------- 9: the next start after an abnormal launcher exit ----------
 
 func TestFaultNextStartAfterAbnormalLauncherExit(t *testing.T) {
 	h := newHarness(t)
-	c, _, _ := h.startGUI(map[string]string{"MOCK_GUI_LIFETIME_MS": "60000"})
+	c, done, _ := h.startGUI(map[string]string{"MOCK_GUI_LIFETIME_MS": "60000"})
 	h.waitGUIStarted()
+	live := h.liveSSH()
+	if len(live) != 1 || live[0].parent != h.launcher(c) {
+		t.Fatal("expected one verified forward owned by this launcher")
+	}
+	survivor := live[0]
 
 	// the launcher is killed outright: no cleanup runs
-	killHard(c.Process.Pid)
-	_, _ = c.Process.Wait()
+	h.stopLauncher(c)
+	if _, ok := (<-done).(*exec.ExitError); !ok {
+		t.Fatal("expected an abnormal launcher exit")
+	}
 
 	// the forward itself survives (it is deliberately outside the launcher's
 	// kill-on-close job so other sessions keep working)
-	var survivor int
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			survivor = pid
-		}
-	}
-	if survivor == 0 {
+	if !h.alive(survivor) {
 		t.Skip("this platform kills the forward together with the launcher")
 	}
 
@@ -364,7 +331,7 @@ func TestFaultNextStartAfterAbnormalLauncherExit(t *testing.T) {
 	if got := h.sshStarts(); got != 1 {
 		t.Fatalf("the surviving tunnel must not be rebuilt, got %d starts", got)
 	}
-	if processAlive(survivor) {
+	if h.alive(survivor) {
 		t.Fatalf("the adopted tunnel must be closed when the last holder exits\nstdout:\n%s\nstderr:\n%s",
 			res.stdout, res.stderr)
 	}

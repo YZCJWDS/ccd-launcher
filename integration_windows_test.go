@@ -27,18 +27,30 @@ func TestIntegrationCtrlCExitsCleanly(t *testing.T) {
 	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
 	var out bytes.Buffer
 	c.Stdout, c.Stderr = &out, &out
-	if err := c.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- c.Wait() }()
+	done := h.start(c, "launcher")
 
 	waitFor(t, "the official client to start", 30*time.Second, func() bool { return h.ccdtStarted() })
 	time.Sleep(500 * time.Millisecond) // let the launcher install its handler
 
-	r, _, _ := procGenerateConsoleCtrlEvent.Call(uintptr(ctrlBreakEvent), uintptr(c.Process.Pid))
-	if r == 0 {
-		_ = c.Process.Kill()
+	// The console API requires the group ID. Keep both verified handles open
+	// across delivery so the private group leader's ID cannot be recycled.
+	launcher := h.launcher(c)
+	client := h.consoleClient(launcher)
+	var delivered uintptr
+	err := h.act(client, func() error {
+		return h.act(launcher, func() error {
+			if launcher.proc.Pid <= 0 || c.SysProcAttr.CreationFlags&syscall.CREATE_NEW_PROCESS_GROUP == 0 {
+				return syscall.EINVAL
+			}
+			delivered, _, _ = procGenerateConsoleCtrlEvent.Call(uintptr(ctrlBreakEvent), uintptr(launcher.proc.Pid))
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatalf("cannot verify console group: %v", err)
+	}
+	if delivered == 0 {
+		h.stopLauncher(c)
 		t.Skip("GenerateConsoleCtrlEvent is unavailable here (no console attached to the test process)")
 	}
 
@@ -52,7 +64,7 @@ func TestIntegrationCtrlCExitsCleanly(t *testing.T) {
 			t.Fatalf("launcher exit code = %d, want the client's 130\n%s", ee.ExitCode(), out.String())
 		}
 	case <-time.After(30 * time.Second):
-		_ = c.Process.Kill()
+		h.stopLauncher(c)
 		t.Fatalf("the launcher did not exit after the console interrupt\n%s", out.String())
 	}
 
@@ -62,9 +74,5 @@ func TestIntegrationCtrlCExitsCleanly(t *testing.T) {
 	if _, err := os.Stat(h.leasePath()); !os.IsNotExist(err) {
 		t.Fatal("the lease must be released after the console interrupt")
 	}
-	for _, pid := range h.sshPIDs() {
-		if processAlive(pid) {
-			t.Fatalf("tunnel process %d survived the console interrupt", pid)
-		}
-	}
+	h.assertNoSSH()
 }
