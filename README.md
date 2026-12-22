@@ -2,9 +2,9 @@
 
 **[简体中文](README.zh-CN.md) | English**
 
-**v1.6.5**: [Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.5) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.5). The signed `BUILD_COMMIT` identifies the exact tagged build. Release does not imply deployment.
+**v1.6.6**: [Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.6) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.6). The signed `BUILD_COMMIT` identifies the exact tagged build. Release does not imply deployment.
 
-For an existing v1.6.2 installation, check that `ccd update --check` offers v1.6.5, then run `ccd update` when no CCD session is active. Verify with `ccd -version` and `ccd -v`. No intermediate version, client installation or new login is needed.
+For an initialized v1.6.2 or v1.6.5 installation, check that `ccd update --check` offers v1.6.6, then run `ccd update` when no CCD session is active. Verify with `ccd -version` and `ccd -v`. No intermediate version, client installation or new login is needed.
 
 **Updating is optional.** Normal startup only checks and notifies. Use `ccd update --check` to check without installing. Run `ccd update` only when you choose to replace the launcher. Neither normal startup nor a launcher update upgrades or downgrades the official client.
 
@@ -26,9 +26,42 @@ The launcher owns exactly three things:
    compatibility manifest that selects the official client version matching
    the protocol the server actually reports.
 
-It never reads, stores or transmits a service token, an SSH private key or a
-Claude OAuth credential. It never sends a model request. It never upgrades the
-server.
+It never reads, stores or transmits a service token or a Claude OAuth
+credential. It never sends a model request. It never upgrades the server. A
+device's tunnel key is generated on the device by the system `ssh-keygen` and
+never leaves it; the throwaway key derived from an activation code exists only
+while `ssh` runs and is deleted afterwards.
+
+## First installation (public release)
+
+Both mirrors offer the same 11 attachments. **No full offline installer, official
+client, deployment profile or CCD-Admin installer is included.** The first-upgrade
+script is for existing installations, not for setting up a new device.
+
+1. Download all 11 attachments into an empty directory. Keep the original names;
+   exclude the hosting service's automatic source archives. From an independently
+   trusted v1.6.6 source checkout with Python 3.10+, `cryptography` and Go installed,
+   run `python -B packaging/release.py verify --dir /path/to/downloads`. This checks
+   both Ed25519 signatures and all signed hashes. Confirm `BUILD_MODE` is `public`
+   and `BUILD_COMMIT` matches the trusted tag's commit. Stop on any mismatch.
+2. Windows x64: copy `ccd-1.6.6-windows-amd64.exe` as `CCD.exe` to a new folder.
+   Optionally place `ccd-gui-1.6.6-windows-amd64.exe` there as `CCD-GUI.exe`.
+   Run `.\CCD.exe -version` in PowerShell. On Ubuntu, check `uname -m`: use
+   `ccd-1.6.6-linux-amd64` for `x86_64` or `ccd-1.6.6-linux-arm64` for `aarch64`.
+   Install the selected file as `~/.local/bin/ccd` (mode 0755) and run `~/.local/bin/ccd -version`.
+3. Install OpenSSH client tools and an official `ccdt` compatible with your server.
+   Obtain the SSH endpoint, host key and TLS fingerprint from your administrator
+   through a trusted channel. Verify the host key and add it to `~/.ssh/known_hosts`
+   before connecting. Run `.\CCD.exe` or `~/.local/bin/ccd` and follow the wizard.
+   Use manual authorization (option 2) unless enrollment is enabled and you have
+   a code. Enter any code only at the prompt. Complete login in the official client.
+
+Private offline packages are distributed separately by the deployment owner.
+Launcher self-update uses the signed checksums and platform binary, not an offline archive.
+Gitee is enabled by default. For a new public installation, set `launcher_repo`
+to `YZCJWDS/ccd-launcher` in the existing `~/.ccd/config.json` to enable GitHub
+as a backup. Preserve other fields. With both sources configured, an unavailable
+release API does not prevent checking the other. A verification failure aborts the update.
 
 ## Build
 
@@ -39,17 +72,20 @@ GOOS=linux   GOARCH=amd64 go build ./...
 GOOS=linux   GOARCH=arm64 go build ./...
 ```
 
-A **public** build contains no server address, no TLS fingerprint and no SSH
-host key. A **private** build injects them at link time from an untracked file:
+Release and offline-package builds use explicit modes. Public mode never opens a deployment file, even if `packaging/deploy.local.env` exists. Private mode requires both `--mode private` and an explicit `--deploy-env`; its defaults support automatic connection and activation-code enrollment for new devices.
 
 ```bash
-# Only for a new installation without an existing profile:
-cp -n packaging/deploy.local.env.example packaging/deploy.local.env
+python -B packaging/release.py build --version 1.6.6 --mode public
+python -B packaging/release.py build --version 1.6.6 --mode private \
+  --deploy-env packaging/deploy.local.env
+python -B packaging/build_packages.py --launcher-version 1.6.6 --mode public
+python -B packaging/build_packages.py --launcher-version 1.6.6 --mode private \
+  --deploy-env packaging/deploy.local.env
 ```
 
-`packaging/release.py` refuses to build when the version in `main.go` differs
-from `--version`, when the signing key does not match the public key compiled
-into `signing.go`, or when a signed artifact would be missing.
+The output paths include the mode (`dist-public-*`, `release-public-*`, `packages-public-*` and corresponding `private` paths). The public publication gate verifies the build-mode stamp and deployment linker values in the final signed binaries. The package builder extracts launchers from the final ZIP and TAR attachments and applies the same profile check. A private artifact cannot pass the public publication gate.
+
+`release.py build` requires a clean, committed source tree and a version tag that points exactly at `HEAD`. For local development before that release step, use the package builder with the current version and explicit mode.
 
 ## Commands
 
@@ -64,6 +100,7 @@ into `signing.go`, or when a signed artifact would be missing.
 | `ccd -gui` | ensure the tunnel, start the official desktop client |
 | `ccd -check` | read-only diagnostics (config, client, port, lease, updates) |
 | `ccd -v` | verify tunnel + server only |
+| `ccd -activate` | register this device with an activation code (issued by CCD-Admin 5); the code is typed at a prompt, never passed as an argument |
 | `ccd -setup` / `-ssh-auth` / `-install-ccdt` / `-login` | management |
 | `ccd update --check` | is a newer launcher published? (changes nothing) |
 | `ccd update` | install the signed newer launcher, verify, roll back on failure |
@@ -78,7 +115,8 @@ into `signing.go`, or when a signed artifact would be missing.
 
 These preview and coordination semantics apply to **1.6.3**, not 1.6.2. Do not
 use `update --plan` on 1.6.2 as a read-only command. The launcher never opens a
-management SSH connection. For a protocol change, on the management computer
+management SSH connection; the one connection it opens itself is `ccd -activate`
+to the dedicated enrollment account. For a protocol change, on the management computer
 run the separately built `ccdadmin --record-server-version` before coordination
 and after the separately authorized server operation. This only reads the running
 program over strict SSH and writes a local observation valid for five minutes.
@@ -90,6 +128,34 @@ credential, device registration or SSH key is restored or replaced by the launch
 
 Only `--all` and `--json` may follow `--`. `-s` / `--server` is refused: it
 would point the official client at a server this launcher did not verify.
+
+## Activation codes (optional, requires administrator setup)
+
+CCD-Admin gains 5)–9): issue a 16-symbol activation code (1 hour / 24 hours /
+7 days / permanent), list and revoke codes, and enable or roll back the server
+component. A new device types the code in the wizard (or runs `ccd -activate`)
+and registers itself; the management computer does not have to be online.
+
+* A code **is** an SSH public key that expires and can run nothing but the
+  enrollment script. The device derives a throwaway private key from the code
+  locally and signs in to a dedicated enrollment account on the server's
+  existing SSH port: no daemon, database or new port.
+* One code enrolls one device, and its validity only limits registration. An
+  activated device keeps working until it is revoked in CCD-Admin 3); an
+  expired, revoked or used code never affects an activated device.
+* The server component is installed only after an administrator types a
+  confirmation word in CCD-Admin 8): one dedicated account, one `Match` block
+  at the end of `sshd_config` that applies to that account only, one sudoers
+  rule that allows exactly the enrollment script, and the script itself. The
+  account gets no shell, SFTP, SCP or port forwarding of any kind.
+* **Existing devices need nothing.** The tunnel account, its `Match` block,
+  the lines already in its `authorized_keys` and the `permitopen` limit are
+  left as they are; the released v1.6.5 launcher keeps building its tunnel
+  (verified against a real sshd), and the manual public-key path stays
+  available. 9) removes exactly what 8) added and keeps every authorized
+  device.
+* Requires OpenSSH 7.7 or later. It has not been enabled on any production
+  server.
 
 ## Update trust model
 
@@ -164,8 +230,29 @@ the workflow has read-only permissions and does not load any signing key.
 
 ```bash
 python -B packaging/release.py verify --dir release-1.6.5
-python -B packaging/publish_release.py --version 1.6.5 --preflight-only
 ```
+
+The historical command above verifies signatures only; it does not approve
+those artifacts for public redistribution. Earlier tooling could inject a local
+deployment file into publicly uploaded binaries. Starting with 1.6.6 public
+builds do not load that file. Publishing does not enable server enrollment.
+
+For a new clean, committed and tagged 1.6.6 checkout:
+
+```bash
+python -B packaging/release.py build --version 1.6.6 --mode public
+python -B packaging/release.py verify --dir release-public-1.6.6
+python -B packaging/publish_release.py --version 1.6.6 --preflight-only
+```
+
+Do not pass `--package` for v1.6.6. The publisher rechecks the actual staging
+copy and uploads only the signed inventory. Any future archive publication
+also requires full ZIP/TAR, pinned official artifact and installer/document
+verification. Public and private binaries need not be
+byte-identical. An initialized device retains its connection configuration,
+device keys and pinned trust when switching to a public build; activation is
+not repeated. Equal-version self-update is a no-op: switching a private build
+to a public build of the same version requires offline binary replacement.
 
 The builder requires a clean tree and matching tag, compiles in a fresh
 detached checkout, checks Go VCS metadata and live version/commit stamps,
@@ -175,7 +262,8 @@ both public `main` branches must contain the commit and both tags must peel to i
 Only `--publish` uploads the single staged set to both mirrors. `--verify-only`
 checks the public source refs, downloads all attachments and verifies signatures
 and byte identity without uploading. Any failure stops verification. The same
-requirements apply to `publish_compat.py --version 1.6.5 --tag compat-2026.12.15`.
+requirements apply to new independent compatibility publications. Historical
+private releases must fail the current public publication gate.
 
 ## Repository layout
 
@@ -185,13 +273,14 @@ requirements apply to `publish_compat.py --version 1.6.5 --tag compat-2026.12.15
 | `tunnel_*.go`, `platform*.go`, `proc_inspect.go` | tunnel lifecycle, ownership proof, probing |
 | `update.go`, `release_source.go`, `update_replace*.go`, `signing.go` | launcher self-update, Gitee/GitHub sources, signatures, atomic replacement |
 | `compat.go` | official client compatibility manifest and `update --client` |
+| `activation.go`, `internal/activation/` | activation codes: code generation and key derivation, the enrollment request and its one SSH connection |
 | `config.go` | atomic config writes that preserve unknown fields |
 | `deploy.go` | build-time deployment defaults (empty in public builds) |
 | `packaging/` | release tooling (`release.py`, `gitee_release.py`, first-upgrade template), offline package builder, install/verify scripts |
-| `cmd/ccdgui/`, `cmd/ccdadmin/` | Windows GUI wrapper, device authorization manager |
+| `cmd/ccdgui/`, `cmd/ccdadmin/` | Windows GUI wrapper; device authorization manager (device keys, activation codes, enabling and rolling back self-enrollment) |
 | `.github/workflows/release.yml` | read-only tests; no signing or publication |
 
-## Security constraints (unchanged since v1.4.0)
+## Security constraints
 
 * No public port is opened; no HTTP/HTTPS/WebSocket reverse proxy is created.
 * Only loopback listeners are accepted; a foreign listener is reported, never
@@ -202,6 +291,10 @@ requirements apply to `publish_compat.py --version 1.6.5 --tag compat-2026.12.15
   terminated after its identity *and* ownership are proven.
 * The official client and server are never modified or upgraded automatically.
 * No model request is ever sent by the launcher.
+* Self-enrollment is installed on the server only by an administrator's typed
+  confirmation in CCD-Admin. It never touches the tunnel account, the device
+  lines already there, or any port and firewall setting; SSH host key
+  verification stays on for the enrollment connection as well.
 
 ## Known limits
 

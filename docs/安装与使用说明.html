@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CCD 启动器 v1.6.5 使用说明与历史离线包指南</title>
+  <title>CCD 启动器 v1.6.6 使用说明与首次安装指南</title>
   <style>
     :root {
       --bg: #f6f8fb;
@@ -179,7 +179,7 @@
   <header>
     <div class="wrap">
       <h1>CC Desk Tunnel 跨平台客户端安装、接入、更新与卸载指南</h1>
-      <p>2026-12-15：v1.6.5 正确识别官方 0.3.30 / 协议 36。发布不代表已安装或通过生产验收。下方旧离线包文件名为历史示例。</p>
+      <p>v1.6.6：公开 Release 提供启动器和签名更新文件，不包含完整离线安装包。发布不代表生产部署，也不会启用服务端自助注册。</p>
       <div class="badges">
         <span class="badge">当前服务端版本需独立核实，不能从客户端推断</span>
         <span class="badge">支持平台：Windows x64 / Ubuntu x64 / Ubuntu ARM64 (CLI)</span>
@@ -190,7 +190,7 @@
 
   <main class="wrap">
     <section>
-      <h2>v1.6.5：更新前先确认版本</h2>
+      <h2>v1.6.6：更新前先确认版本</h2>
       <p>可从 v1.6.2 直接更新启动器，无需重装客户端或重新登录。升级后用 <code>ccd -version</code> 和 <code>ccd -v</code> 验证。无法确认协议时会尝试刷新独立签名清单；仍未知或不匹配时停止启动。</p>
       <p>更新自愿。普通启动只检查和提示；<code>ccd update --check</code> 不安装。决定更新启动器时再运行 <code>ccd update</code>。已安装且协议匹配的客户端可以继续使用，不自动升降级。</p>
       <p>运行 <code>ccd -version</code> 查看版本与构建提交号。v1.6.2 的 <code>update --plan</code> 可能触发自更新，请勿用它预览。</p>
@@ -207,7 +207,16 @@
     </nav>
 
     <section id="sec-packages">
-      <h2>1. 安装包说明与安全原则</h2>
+      <h2>1. 公开版首次安装</h2>
+      <p>Gitee 和 GitHub 的 v1.6.6 提供相同的 11 个附件，不含官方客户端、完整离线包、部署参数或 CCD-Admin。首次升级脚本只用于已有安装。</p>
+      <ol>
+        <li>将全部 11 个附件按原名下载到空目录，不要加入平台生成的源码压缩包。在独立可信的 v1.6.6 源码根目录使用 Python 3.10+、cryptography 和 Go，执行 <code>python -B packaging/release.py verify --dir &lt;下载目录&gt;</code>。两份签名和所有摘要须通过，且 <code>BUILD_MODE</code> 为 public、<code>BUILD_COMMIT</code> 与可信版本标签对应的提交相同，否则停止。</li>
+        <li>Windows x64：将 <code>ccd-1.6.6-windows-amd64.exe</code> 复制到新文件夹并改名为 <code>CCD.exe</code>；可选的 <code>ccd-gui-1.6.6-windows-amd64.exe</code> 同目录改名为 <code>CCD-GUI.exe</code>。用 PowerShell 执行 <code>.\CCD.exe -version</code>。</li>
+        <li>Ubuntu：用 <code>uname -m</code> 选文件：x86_64 对应 <code>ccd-1.6.6-linux-amd64</code>，aarch64 对应 <code>ccd-1.6.6-linux-arm64</code>。将文件安装为 <code>~/.local/bin/ccd</code>（权限 0755），执行 <code>~/.local/bin/ccd -version</code>。</li>
+        <li>准备 OpenSSH 客户端和与服务端协议匹配的官方 ccdt。通过可信渠道向管理员获取 SSH 地址、主机公钥和 TLS 指纹，核实主机公钥并加入 <code>~/.ssh/known_hosts</code>。运行 <code>.\CCD.exe</code> 或 <code>~/.local/bin/ccd</code>，按第 3 节完成授权。未启用激活码时选方式 2。</li>
+      </ol>
+      <h3>仅限部署负责人另行提供的私有离线包</h3>
+      <p>下表和第 2 节不适用于公开 Release。私有安装包含部署信息，不得公开分发。随包的官方 0.3.25 仅适用于匹配的协议；请先确认兼容性，不要覆盖已有的更高版本。</p>
       <table>
         <thead>
           <tr>
@@ -218,17 +227,17 @@
         </thead>
         <tbody>
           <tr>
-            <td><code>CCD-Client-1.6.0-windows-x64.zip</code></td>
+            <td><code>CCD-Client-1.6.6-windows-x64.zip</code></td>
             <td>Windows 10/11 (x64)</td>
             <td><code>CCD.exe</code>（CLI 启动器）、<code>CCD-GUI.exe</code>（GUI 启动器）、官方 <code>ccdt-0.3.25-windows-x64.zip</code>、官方 <code>CC-Desk-Tunnel-Setup-0.3.25-x64.exe</code>、独立 <code>ccd.ico</code> 图标与安装/卸载脚本</td>
           </tr>
           <tr>
-            <td><code>ccd-client-1.6.0-ubuntu-amd64.tar.gz</code></td>
+            <td><code>ccd-client-1.6.6-ubuntu-amd64.tar.gz</code></td>
             <td>Ubuntu Desktop / Server (x64)</td>
             <td><code>ccd</code>（Linux x64 启动器）、官方 <code>ccdt-0.3.25-linux-x64.tar.gz</code>、官方 <code>CC-Desk-Tunnel-0.3.25-linux-amd64.deb</code>、图标与桌面快捷方式生成脚本、安装/卸载脚本</td>
           </tr>
           <tr>
-            <td><code>ccd-client-1.6.0-ubuntu-arm64-cli.tar.gz</code></td>
+            <td><code>ccd-client-1.6.6-ubuntu-arm64-cli.tar.gz</code></td>
             <td>Ubuntu (ARM64 / aarch64，CLI)</td>
             <td><code>ccd</code>（Linux ARM64 启动器）、官方 <code>ccdt-0.3.25-linux-arm64.tar.gz</code>、CLI 桌面快捷方式（如存在桌面目录）与安装/卸载脚本</td>
           </tr>
@@ -246,11 +255,11 @@
     </section>
 
     <section id="sec-install">
-      <h2>2. 离线安装步骤</h2>
+      <h2>2. 私有离线安装步骤（公开版跳过）</h2>
 
       <h3>2.1 Windows x64（CLI + GUI 离线安装）</h3>
       <ol>
-        <li>将 <code>CCD-Client-1.6.0-windows-x64.zip</code> 解压到任意临时目录（例如桌面或下载目录）。</li>
+        <li>将 <code>CCD-Client-1.6.6-windows-x64.zip</code> 解压到任意临时目录（例如桌面或下载目录）。</li>
         <li>双击运行解压目录中的 <code>install.cmd</code>（或在 PowerShell 中执行）：
           <pre><code>powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1</code></pre>
         </li>
@@ -270,8 +279,8 @@
       <h3>2.2 Ubuntu x64（CLI + GUI 离线安装）</h3>
       <ol>
         <li>解压并校验完整性：
-          <pre><code>tar -xzf ccd-client-1.6.0-ubuntu-amd64.tar.gz
-cd ccd-client-1.5.2-ubuntu-amd64
+          <pre><code>tar -xzf ccd-client-1.6.6-ubuntu-amd64.tar.gz
+cd ccd-client-1.6.6-ubuntu-amd64
 sha256sum -c SHA256SUMS</code></pre>
         </li>
         <li>执行安装脚本（安装官方 <code>.deb</code> 桌面客户端需要 <code>sudo</code>；若纯终端环境无需 GUI，可跳过 sudo 并使用 <code>--cli-only</code>）：
@@ -294,8 +303,8 @@ sudo ./install.sh
       </div>
 
       <h3>2.3 Ubuntu ARM64（CLI 安装包）</h3>
-      <pre><code>tar -xzf ccd-client-1.6.0-ubuntu-arm64-cli.tar.gz
-cd ccd-client-1.5.2-ubuntu-arm64-cli
+      <pre><code>tar -xzf ccd-client-1.6.6-ubuntu-arm64-cli.tar.gz
+cd ccd-client-1.6.6-ubuntu-arm64-cli
 sha256sum -c SHA256SUMS
 ./install.sh</code></pre>
       <p>脚本会自动将 <code>ccd</code> 与官方 <code>ccdt 0.3.25</code>（ARM64 版）安装到当前用户的 <code>~/.local/bin/</code> 与 <code>~/.local/share/ccdt/</code>，不修改系统 SSH 配置，无需 root 权限。</p>
@@ -304,6 +313,7 @@ sha256sum -c SHA256SUMS
     <section id="sec-onboard">
       <h2>3. 新设备首次接入（独立密钥 + CCD-Admin 授权）</h2>
       <p>每台新设备首次接入必须独立生成本机 SSH 密钥并完成一次性授权。若首次误点了 GUI 快捷方式，启动器会提示先运行命令行向导并引导打开 CLI。</p>
+      <p>向导第 3 步提供两种授权方式，默认为方式一。两种方式在本机生成同样的设备密钥、写入同样的受限授权行，之后的使用没有区别。</p>
       <ol>
         <li><strong>启动首次初始化向导：</strong>
           <ul>
@@ -311,21 +321,32 @@ sha256sum -c SHA256SUMS
             <li>Ubuntu：在终端执行 <code>ccd</code>（或点击桌面/应用菜单的 <strong>「Claude Code 远程开发」</strong>）。</li>
           </ul>
         </li>
-        <li><strong>确认公开参数与离线 <code>ccdt</code>（向导第 1–2 步）：</strong>
-          <br />直接按回车确认默认隧道账户 <code>ccd-tunnel</code> 与本机密钥路径 <code>~/.ssh/ccd_tunnel_ed25519</code>；启动器会自动确认已离线安装的 <code>ccdt 0.3.25</code>。</li>
-        <li><strong>自动生成本机独立 SSH 密钥（向导第 3 步）：</strong>
-          <br />输入便于识别的设备名称（如 <code>office-win11</code> 或 <code>ubuntu-workstation</code>），启动器调用系统原生 <code>ssh-keygen -t ed25519</code> 在本机生成独立私钥与 <code>.pub</code> 公钥（提示设置密钥口令时可直接回车留空），并在屏幕打印该设备的公钥与受限授权行。</li>
-        <li><strong>通过现有 <code>CCD-Admin.exe</code> 完成授权：</strong>
-          <br />在管理员电脑打开现有的 <code>CCD-Admin.exe</code>：
-          <pre><code>1) 选择菜单：2) 添加设备授权
+        <li><strong>确认连接参数和官方 <code>ccdt</code>（向导第 1–2 步）：</strong>
+          <br />公开版需填写服务器地址和 TLS 指纹，私有包可预置。核对隧道账户与设备密钥路径。若已装客户端和向导固定版本不一致，不要降级；先用 <code>ccd -setup</code> 核对并固定适用版本。</li>
+        <li><strong>授权本机设备（向导第 3 步，二选一）：</strong>
+          <br /><strong>方式一：激活码自助注册（推荐）。</strong>前提是管理员已在服务器启用自助注册，且本机启动器支持 <code>ccd -activate</code>（<code>ccd -help</code> 中列出）；v1.6.5 及更早的安装包没有此方式，请用方式二。
+          <ol>
+            <li>管理员电脑：首次使用时在 <code>CCD-Admin.exe</code> 执行 8) 启用自助注册（先展示完整方案，输入确认词后才执行；可用 9) 回滚，已授权设备全部保留），之后在 5) 签发激活码（1 小时 / 24 小时 / 7 天 / 永久）。</li>
+            <li>新设备：向导第 3 步直接回车，输入设备名称（如 <code>office-win11</code>）和激活码。启动器调用系统原生 <code>ssh-keygen</code> 在本机生成独立私钥与 <code>.pub</code> 公钥（无口令），自动向服务器完成注册，然后直接进入第 4 步；此间管理电脑不必在线。</li>
+            <li>每个激活码只能注册一台设备。有效期只限制注册：设备激活后一直可用，直到在 CCD-Admin → 3) 中撤销；激活码过期、被撤销或已使用都不影响已激活的设备。注册失败时可运行 <code>ccd -activate</code> 重试，或改用方式二。</li>
+          </ol>
+          <br /><strong>方式二：手动公钥授权（原有方式）。</strong>
+          <ol>
+            <li><strong>在本机生成独立 SSH 密钥：</strong>
+              <br />输入便于识别的设备名称（如 <code>office-win11</code> 或 <code>ubuntu-workstation</code>），启动器调用系统原生 <code>ssh-keygen -t ed25519</code> 在本机生成独立私钥与 <code>.pub</code> 公钥（提示设置密钥口令时可直接回车留空），并在屏幕打印该设备的公钥与受限授权行。</li>
+            <li><strong>通过现有 <code>CCD-Admin.exe</code> 完成授权：</strong>
+              <br />在管理员电脑打开现有的 <code>CCD-Admin.exe</code>：
+              <pre><code>1) 选择菜单：2) 添加设备授权
 2) 粘贴新设备屏幕上显示的公钥（ssh-ed25519 AAAA...）
 3) 输入设备备注名称，确认写入受限授权行</code></pre>
-          <div class="box box-info">
-            授权行自动附带最小权限限制：<code>restrict,port-forwarding,permitopen="127.0.0.1:8787",command="/bin/false"</code>，仅允许转发控制端口，无服务器 shell 或 SFTP 权限。若中途暂停向导去执行授权，之后再次运行 <code>CCD.exe</code> / <code>ccd</code> 会自动从第 3 步断点继续，无需重新生成密钥。
-          </div>
+              <div class="box box-info">
+                两种方式写入的授权行相同，均自动附带最小权限限制：<code>restrict,port-forwarding,permitopen="127.0.0.1:8787",command="/bin/false"</code>，仅允许转发控制端口，无服务器 shell 或 SFTP 权限。若中途暂停向导去执行授权，之后再次运行 <code>CCD.exe</code> / <code>ccd</code> 会自动从第 3 步断点继续，此时选方式 2 并确认即可，无需重新生成密钥。
+              </div>
+            </li>
+          </ol>
         </li>
         <li><strong>验证隧道并完成官方 <code>ccdt login</code>（向导第 4–5 步）：</strong>
-          <br />在向导中输入 <code>y</code> 确认已在 <code>CCD-Admin.exe</code> 完成授权，启动器会自动建立受限 SSH 隧道并校验服务端 TLS 指纹，随后运行官方 <code>ccdt login --token-stdin</code>。请粘贴你的<strong>服务端凭据（Service Token）</strong>完成登录，接着输入工作项目目录即可进入远程开发。</li>
+          <br />方式二需在向导中输入 <code>y</code> 确认已完成授权（方式一自动继续），启动器会自动建立受限 SSH 隧道并校验服务端 TLS 指纹，随后运行官方 <code>ccdt login --token-stdin</code>。请粘贴你的<strong>服务端凭据（Service Token）</strong>完成登录，接着输入工作项目目录即可进入远程开发。</li>
       </ol>
     </section>
 
@@ -386,7 +407,7 @@ sha256sum -c SHA256SUMS
       <div class="box box-ok">
         <strong>v1.6.0 起：启动器与官方客户端都可以在线更新（需要先配置发布仓库）：</strong>
         <ul>
-          <li><code>ccd update --check</code>：只查询 GitHub Releases 是否有新的启动器版本，不做任何改动。</li>
+          <li><code>ccd update --check</code>：只查询已配置的更新源。默认优先 Gitee；公开版需在已有 <code>~/.ccd/config.json</code> 中将 <code>launcher_repo</code> 设为 <code>YZCJWDS/ccd-launcher</code> 才会同时查询 GitHub。启动器更新只需要签名摘要和对应平台的二进制，不依赖离线包。验签失败即停止。</li>
           <li><code>ccd update</code>：下载新启动器，校验 Ed25519 签名与完整 SHA256，替换后运行 <code>-version</code> 健康检查；失败会自动恢复旧版本。</li>
           <li><code>ccd rollback</code>：恢复上一次更新前的启动器二进制。</li>
           <li><code>ccd update --client</code>：按服务端实际协议，从签名的官方兼容清单中选择并安装匹配的官方 <code>ccdt</code>；已安装正确版本时不做任何事，不自动降级，也绝不升级服务端。</li>
@@ -424,7 +445,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\
   </main>
 
   <footer>
-    CCD 启动器 · 使用说明 v1.6.5 · 历史离线套装仅作参考
+    CCD 启动器 · 使用说明 v1.6.6 · 公开 Release 不含完整离线包
   </footer>
 </body>
 </html>

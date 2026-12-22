@@ -20,6 +20,7 @@ const (
 	actLogin    action = "login"    // -login
 	actInstall  action = "install"  // -install-ccdt
 	actSSHAuth  action = "ssh-auth" // -ssh-auth
+	actActivate action = "activate" // -activate: register with an activation code
 	actSetup    action = "setup"    // -setup
 	actVersion  action = "version"  // -version
 	actHelp     action = "help"     // -h / --help
@@ -92,6 +93,7 @@ var modeFlags = map[string]action{
 	"login":        actLogin,
 	"install-ccdt": actInstall,
 	"ssh-auth":     actSSHAuth,
+	"activate":     actActivate,
 	"setup":        actSetup,
 	"version":      actVersion,
 	"h":            actHelp,
@@ -453,7 +455,9 @@ usage:
 
 management:
   ccd -setup               (re)write this machine's configuration
-  ccd -ssh-auth            one-time SSH authorization for this device
+  ccd -activate            register this device with an activation code (CCD-Admin 5); the code is
+                           typed at a prompt, never passed as an argument
+  ccd -ssh-auth            one-time SSH authorization for this device (manual public-key path)
   ccd -install-ccdt        install/repair ccdt via the OFFICIAL installer (SHA256 verified, version pinned)
   ccd -login               run the official ` + "`ccdt login`" + ` (you type the token)
 

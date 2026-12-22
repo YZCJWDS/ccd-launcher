@@ -45,7 +45,7 @@ const (
 	// the local configuration names a version: following an official release
 	// no longer requires editing this constant or rebuilding the launcher
 	// (see compat.go and `ccd update --client`).
-	defaultVer = "0.3.25"
+	defaultVer = "0.3.33"
 
 	// Default official client account used by the tunnel-only key. The server
 	// address, control port, TLS fingerprint and SSH host key are NOT source
@@ -57,7 +57,7 @@ const (
 // appVersion is a variable (not a constant) so a test or a release build can
 // stamp it with -ldflags "-X main.appVersion=x.y.z"; the packaging script reads
 // the value from this declaration.
-var appVersion = "1.6.5"
+var appVersion = "1.6.6"
 var buildCommit = "dev"
 
 type Config struct {
@@ -86,10 +86,11 @@ type Config struct {
 	UpdateCheckHours int    `json:"update_check_hours,omitempty"` // 0 = 24h
 
 	// Optional tuning; all default to the previous hard-coded behavior.
-	SSHServerAliveInterval int  `json:"ssh_server_alive_interval,omitempty"`  // default 30
-	SSHServerAliveCountMax int  `json:"ssh_server_alive_count_max,omitempty"` // default 3
-	TerminalGraceSeconds   int  `json:"terminal_grace_seconds,omitempty"`     // server keeps a detached terminal this long (official default 300)
-	ReconnectDisabled      bool `json:"reconnect_disabled,omitempty"`         // opt out of automatic SSH tunnel rebuild
+	SSHServerAliveInterval int    `json:"ssh_server_alive_interval,omitempty"`  // default 30
+	SSHServerAliveCountMax int    `json:"ssh_server_alive_count_max,omitempty"` // default 3
+	TerminalGraceSeconds   int    `json:"terminal_grace_seconds,omitempty"`     // server keeps a detached terminal this long (official default 300)
+	ReconnectDisabled      bool   `json:"reconnect_disabled,omitempty"`         // opt out of automatic SSH tunnel rebuild
+	EnrollUser             string `json:"enroll_user,omitempty"`                // activation-code account; empty = "ccd-enroll"
 }
 
 func (c *Config) keepaliveInterval() int {
@@ -185,7 +186,7 @@ func main() {
 		os.Exit(runUpgradePlan(cfg, opts))
 	}
 	log := newLogger(stateDirFunc(), opts.debug)
-	log.logf("ccd %s starting action=%s argv=%q", appVersion, opts.action, os.Args[1:])
+	log.logf("ccd %s starting action=%s build_mode=%s argv=%q", appVersion, opts.action, buildMode, os.Args[1:])
 
 	cfg, _ := loadConfig()
 	if opts.action == actSetup {
@@ -204,6 +205,12 @@ func main() {
 		}
 		sshAuthFlow(cfg)
 		return
+	}
+	if opts.action == actActivate {
+		if cfg == nil {
+			cfg = defaultConfig()
+		}
+		os.Exit(runActivate(cfg))
 	}
 	if opts.action == actInstall {
 		if cfg == nil {
@@ -610,6 +617,11 @@ var pinnedOfficialChecksums = map[string]string{
 	"ccdt-0.3.25-linux-arm64.tar.gz": "976f8dbdb6a4b8d5ff407ffba2ab731c021d1ab6068246e222e3dff00a82ffe2",
 	"ccdt-0.3.25-mac-x64.tar.gz":     "4a112c56b76ded8432668e7b77eb765f7839cc5aea4bac28c68336d39bf27150",
 	"ccdt-0.3.25-mac-arm64.tar.gz":   "28e59e85fb381110d2ef009e9331c2f470a45dd5814f0148e6a90225f9c4ded7",
+	"ccdt-0.3.33-windows-x64.zip":    "670ed1f60b84f9f35ca461c1f2d277d6ead6ca0e90296072819e19b49cdccbc9",
+	"ccdt-0.3.33-linux-x64.tar.gz":   "56609d63b23abc8344f5b696e355bab3ec22bf4b6ebd1df2d4d64c202703af3b",
+	"ccdt-0.3.33-linux-arm64.tar.gz": "e6aede31d1ee968d82191666d2c538c09ebc26fa98da31b5ef9ab716da17f227",
+	"ccdt-0.3.33-mac-x64.tar.gz":     "8f3254fa51478cce81379151eee8d45551e3652499580b328929f12c2bc6ae0e",
+	"ccdt-0.3.33-mac-arm64.tar.gz":   "8f3d1e4752c049fd9a0abf8ee2c8689fe60ed6332eaf456c71a1699abc7e30963",
 }
 
 func expectedArchiveName(goos, goarch, ver string) (string, error) {
@@ -1085,58 +1097,69 @@ func runOnboarding(existing *Config) int {
 	}
 
 	if cfg.SSHMode == "ssh" {
-		fmt.Println("\n[3/5] 本机独立 SSH 密钥生成与 CCD-Admin.exe 授权（一次性）")
+		fmt.Println("\n[3/5] 本机设备授权（一次性）")
 		defName, _ := os.Hostname()
 		if defName == "" {
 			defName = "ccd-device"
 		}
-		var devName string
-		if _, err := os.Stat(cfg.SSHKey); errors.Is(err, os.ErrNotExist) {
-			fmt.Printf("[i] 设备名称 [%s]（写入 SSH 公钥与管理端备注，便于识别）：", defName)
-			line, _ := stdin.ReadString('\n')
-			devName = strings.TrimSpace(line)
-			if devName == "" {
-				devName = defName
+		fmt.Println("授权方式：")
+		fmt.Println("  1) 激活码自助注册（推荐：管理端 CCD-Admin → 5) 签发激活码；设备自行注册，管理电脑无需在线）")
+		fmt.Println("  2) 本机生成公钥，由管理端 CCD-Admin → 2) 添加设备授权（原有方式）")
+		fmt.Print("选择 [1]: ")
+		choice, _ := stdin.ReadString('\n')
+		authorized := false
+		if c := strings.TrimSpace(choice); c == "" || c == "1" {
+			authorized = activationFlow(cfg)
+		}
+		if !authorized {
+			var devName string
+			if _, err := os.Stat(cfg.SSHKey); errors.Is(err, os.ErrNotExist) {
+				fmt.Printf("[i] 设备名称 [%s]（写入 SSH 公钥与管理端备注，便于识别）：", defName)
+				line, _ := stdin.ReadString('\n')
+				devName = strings.TrimSpace(line)
+				if devName == "" {
+					devName = defName
+				}
+				keygen, err := findSSHKeygen()
+				if err != nil {
+					fail("%v", err)
+				}
+				fmt.Printf("[*] 正在为本设备独立生成 Ed25519 隧道私钥 %s（口令由 ssh-keygen 原生询问，可直接回车留空）\n", cfg.SSHKey)
+				_ = os.MkdirAll(filepath.Dir(cfg.SSHKey), 0o700)
+				kg := exec.Command(keygen, "-t", "ed25519", "-C", devName, "-f", cfg.SSHKey)
+				kg.Stdin, kg.Stdout, kg.Stderr = os.Stdin, os.Stdout, os.Stderr
+				if err := kg.Run(); err != nil {
+					fail("keygen failed: %v", err)
+				}
+			} else {
+				fmt.Printf("[i] 检测到本机已存在隧道密钥：%s\n", cfg.SSHKey)
+				fmt.Printf("[i] 设备名称 [%s]（写入授权备注，便于 CCD-Admin.exe 识别）：", defName)
+				line, _ := stdin.ReadString('\n')
+				devName = strings.TrimSpace(line)
+				if devName == "" {
+					devName = defName
+				}
 			}
-			keygen, err := findSSHKeygen()
+			pub, err := os.ReadFile(cfg.SSHKey + ".pub")
 			if err != nil {
-				fail("%v", err)
+				fail("cannot read %s.pub: %v", cfg.SSHKey, err)
 			}
-			fmt.Printf("[*] 正在为本设备独立生成 Ed25519 隧道私钥 %s（口令由 ssh-keygen 原生询问，可直接回车留空）\n", cfg.SSHKey)
-			_ = os.MkdirAll(filepath.Dir(cfg.SSHKey), 0o700)
-			kg := exec.Command(keygen, "-t", "ed25519", "-C", devName, "-f", cfg.SSHKey)
-			kg.Stdin, kg.Stdout, kg.Stderr = os.Stdin, os.Stdout, os.Stderr
-			if err := kg.Run(); err != nil {
-				fail("keygen failed: %v", err)
+			pubLine := strings.TrimSpace(string(pub))
+			authLine := formatRestrictedAuthLine(pubLine, cfg.ServerPort, devName)
+			fmt.Println("[i] 新设备 SSH 公钥已就绪，请通过管理端完成一次性授权（二选一）：")
+			fmt.Println("    A. 推荐（管理电脑运行现有 CCD-Admin.exe → 选择 2) 添加设备授权）：")
+			fmt.Println("       设备名称填：" + devName)
+			fmt.Println("       粘贴下方公钥：")
+			fmt.Println("       " + pubLine)
+			fmt.Println("    B. 备用（手动追加到服务器隧道账户 authorized_keys）：")
+			fmt.Println("       " + authLine)
+			fmt.Println("    （私钥保留在本机，永不打包或上传）")
+			if !confirm("已在 CCD-Admin.exe 或服务器完成本设备公钥授权？", false) {
+				cfg.SetupState = "awaiting_auth"
+				_ = saveConfig(cfg)
+				fmt.Println("[i] 完成授权后重新运行本启动器即可从此步继续（配置与密钥已保留）。")
+				return 1
 			}
-		} else {
-			fmt.Printf("[i] 检测到本机已存在隧道密钥：%s\n", cfg.SSHKey)
-			fmt.Printf("[i] 设备名称 [%s]（写入授权备注，便于 CCD-Admin.exe 识别）：", defName)
-			line, _ := stdin.ReadString('\n')
-			devName = strings.TrimSpace(line)
-			if devName == "" {
-				devName = defName
-			}
-		}
-		pub, err := os.ReadFile(cfg.SSHKey + ".pub")
-		if err != nil {
-			fail("cannot read %s.pub: %v", cfg.SSHKey, err)
-		}
-		pubLine := strings.TrimSpace(string(pub))
-		authLine := formatRestrictedAuthLine(pubLine, cfg.ServerPort, devName)
-		fmt.Println("[i] 新设备 SSH 公钥已就绪，请通过管理端完成一次性授权（二选一）：")
-		fmt.Println("    A. 推荐（管理电脑运行现有 CCD-Admin.exe → 选择 2) 添加设备授权）：")
-		fmt.Println("       设备名称填：" + devName)
-		fmt.Println("       粘贴下方公钥：")
-		fmt.Println("       " + pubLine)
-		fmt.Println("    B. 备用（手动追加到服务器隧道账户 authorized_keys）：")
-		fmt.Println("       " + authLine)
-		fmt.Println("    （私钥保留在本机，永不打包或上传）")
-		if !confirm("已在 CCD-Admin.exe 或服务器完成本设备公钥授权？", false) {
-			cfg.SetupState = "awaiting_auth"
-			_ = saveConfig(cfg)
-			fmt.Println("[i] 完成授权后重新运行本启动器即可从此步继续（配置与密钥已保留）。")
-			return 1
 		}
 	}
 

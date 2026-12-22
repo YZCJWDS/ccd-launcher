@@ -43,6 +43,18 @@ func TestInstalledProtocolOffline(t *testing.T) {
 			t.Fatal("recognition authorized an install")
 		}
 	}
+	for ver, p := range map[string]int{"0.3.31": 37, "0.3.32": 38, "0.3.33": 38} {
+		if got, ok := clientProtocol(ver); !ok || got != p {
+			t.Fatalf("official mapping %s -> %d, got %d known=%v", ver, p, got, ok)
+		}
+		if got := checkProtocol(cfg, protocolHandle(p), ver, nil); got != protoEqual {
+			t.Fatalf("%s + protocol %d returned %d", ver, p, got)
+		}
+	}
+	if checkProtocol(cfg, protocolHandle(38), "0.3.31", nil) != protoClientOlder ||
+		checkProtocol(cfg, protocolHandle(37), "0.3.33", nil) != protoClientNewer {
+		t.Fatal("protocol 37/38 mismatch was not rejected")
+	}
 	if checkProtocol(cfg, protocolHandle(36), "0.3.27", nil) != protoClientOlder || checkProtocol(cfg, protocolHandle(33), "0.3.30", nil) != protoClientNewer {
 		t.Fatal("mismatch not rejected")
 	}
@@ -64,20 +76,20 @@ func TestUnknownProtocolFailsClosed(t *testing.T) {
 			t.Fatalf("version truncated: %q", line)
 		}
 	}
-	for _, v := range []string{"0.3.31", "9.9.9", "0.3.30-pre", "0.3.30.1", ""} {
+	for _, v := range []string{"0.3.34", "9.9.9", "0.3.30-pre", "0.3.30.1", ""} {
 		if p, ok := protocolSpokenBy(v); ok || p != 0 {
 			t.Fatalf("guessed %q as %d", v, p)
 		}
 	}
 	m, _ := embeddedCompat()
 	m.ManifestVersion++
-	m.Clients[5].Version = "0.3.31"
+	m.Clients[5].Version = "0.3.34"
 	m.Clients[5].Protocol = 32
-	m.Clients[5].ReleaseTag = "v0.3.31"
+	m.Clients[5].ReleaseTag = "v0.3.34"
 	data, _ := json.Marshal(m)
 	f := newFakeGiteeRelease(t, "compat-2026.12.15", map[string][]byte{compatCacheName: data, compatCacheSigName: []byte("invalid")})
 	cfg := updateCfgGitee()
-	if checkProtocol(cfg, protocolHandle(32), "0.3.31", nil) != protoUnknown || !strings.Contains(out.String(), "client protocol unknown") {
+	if checkProtocol(cfg, protocolHandle(32), "0.3.34", nil) != protoUnknown || !strings.Contains(out.String(), "client protocol unknown") {
 		t.Fatalf("bad signature did not fail closed: %s", out)
 	}
 	if _, err := os.Stat(compatCachePath()); !os.IsNotExist(err) {
@@ -85,7 +97,7 @@ func TestUnknownProtocolFailsClosed(t *testing.T) {
 	}
 	f.files[compatCacheSigName] = signBytes(newTestSigner(t), data)
 	f.tag = "v9.0.0"
-	if checkProtocol(cfg, protocolHandle(32), "0.3.31", nil) != protoUnknown {
+	if checkProtocol(cfg, protocolHandle(32), "0.3.34", nil) != protoUnknown {
 		t.Fatal("startup must not substitute launcher artifacts for the independent channel")
 	}
 }
@@ -100,9 +112,9 @@ func TestUnknownProtocolRefreshFromGitHub(t *testing.T) {
 			m.ManifestVersion++
 			old, _ := json.Marshal(m)
 			next := m.Clients[5]
-			next.Version = "0.3.31"
-			next.ReleaseTag = "v0.3.31"
-			next.Protocol = 37
+			next.Version = "0.3.34"
+			next.ReleaseTag = "v0.3.34"
+			next.Protocol = 39
 			m.Clients = append(m.Clients, next)
 			m.ManifestVersion++
 			data, _ := json.Marshal(m)
@@ -147,13 +159,13 @@ func TestUnknownProtocolRefreshFromGitHub(t *testing.T) {
 			downloadHostAllowedFunc = func(host string) bool { return host == "127.0.0.1" }
 			cfg := updateCfg()
 			cfg.GiteeRepo = cfg.LauncherRepo
-			if checkProtocol(cfg, protocolHandle(37), "0.3.31", nil) != protoEqual || ghCalls.Load() != 3 {
+			if checkProtocol(cfg, protocolHandle(39), "0.3.34", nil) != protoEqual || ghCalls.Load() != 3 {
 				t.Fatal("signed fallback not used")
 			}
-			if got, note := loadCompat(); got.ManifestVersion != 6 || note != "" {
+			if got, note := loadCompat(); got.ManifestVersion != 7 || note != "" {
 				t.Fatalf("wrong cache: %d %s", got.ManifestVersion, note)
 			}
-			if checkProtocol(cfg, protocolHandle(37), "0.3.31", nil) != protoEqual || ghCalls.Load() != 3 {
+			if checkProtocol(cfg, protocolHandle(39), "0.3.34", nil) != protoEqual || ghCalls.Load() != 3 {
 				t.Fatal("cache not reused")
 			}
 		})

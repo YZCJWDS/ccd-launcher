@@ -60,6 +60,7 @@ type compatClient struct {
 	Protocol           int           `json:"protocol"`
 	Tested             bool          `json:"tested"`
 	Approved           bool          `json:"approved"`
+	RecognitionOnly    bool          `json:"recognition_only,omitempty"`
 	MinLauncherVersion string        `json:"min_launcher_version,omitempty"`
 	ReleaseRepo        string        `json:"release_repo"`
 	ReleaseTag         string        `json:"release_tag"`
@@ -142,8 +143,11 @@ func validateCompat(m *compatManifest) error {
 		if c.ReleaseTag != "v"+c.Version {
 			return fmt.Errorf("compatibility manifest has no release tag for %s", c.Version)
 		}
-		if len(c.Assets) == 0 {
+		if len(c.Assets) == 0 && !c.RecognitionOnly {
 			return fmt.Errorf("compatibility manifest has no artifacts for %s", c.Version)
+		}
+		if c.RecognitionOnly && (c.Tested || c.Approved) {
+			return fmt.Errorf("recognition-only client %s cannot be tested or approved", c.Version)
 		}
 		names := map[string]bool{}
 		for _, a := range c.Assets {
@@ -506,22 +510,36 @@ func probeServerProtocol(cfg *Config) (int, error) {
 }
 
 func guiCcdtCandidates() []string {
-	if runtime.GOOS == "windows" {
-		var out []string
-		if local := os.Getenv("LOCALAPPDATA"); local != "" {
-			out = append(out,
-				filepath.Join(local, "Programs", "CC Desk Tunnel", "resources", "ccdt", "ccdt.cmd"),
-				filepath.Join(local, "Programs", "CC Desk Tunnel", "resources", "ccdt", "bin", "ccdt.cmd"),
-			)
-		}
-		for _, base := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)")} {
-			if base != "" {
-				out = append(out, filepath.Join(base, "CC Desk Tunnel", "resources", "ccdt", "ccdt.cmd"), filepath.Join(base, "CC Desk Tunnel", "resources", "ccdt", "bin", "ccdt.cmd"))
-			}
-		}
-		return out
+	guiExe, err := findDesktopGUI()
+	if err != nil {
+		return nil
 	}
-	return []string{"/opt/CC Desk Tunnel/resources/ccdt/bin/ccdt"}
+	return guiEmbeddedCcdtCandidates(guiExe, runtime.GOOS)
+}
+
+// Resolve the CLI shipped beside the GUI that will actually be launched. A
+// standalone ccdt may coexist with it and can have a different protocol;
+// treating PATH's CLI as the GUI's embedded client would verify the wrong file.
+func guiEmbeddedCcdtCandidates(guiExe, goos string) []string {
+	if strings.TrimSpace(guiExe) == "" {
+		return nil
+	}
+	if real, err := filepath.EvalSymlinks(guiExe); err == nil {
+		guiExe = real
+	}
+	root := filepath.Join(filepath.Dir(guiExe), "resources", "ccdt")
+	switch goos {
+	case "windows":
+		return []string{
+			filepath.Join(root, "ccdt.cmd"),
+			filepath.Join(root, "bin", "ccdt.cmd"),
+			filepath.Join(root, "ccdt.exe"),
+		}
+	case "linux":
+		return []string{filepath.Join(root, "bin", "ccdt")}
+	default:
+		return nil
+	}
 }
 
 // officialArchiveURL builds the download URL from the manifest, not from a

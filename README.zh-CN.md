@@ -2,9 +2,9 @@
 
 **简体中文 | [English](README.md)**
 
-**v1.6.5**：[Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.5) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.5)。签名覆盖的 `BUILD_COMMIT` 对应版本标签。发布不代表生产安装或验收。
+**v1.6.6**：[Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.6) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.6)。签名覆盖的 `BUILD_COMMIT` 对应版本标签。发布不代表生产安装或验收。
 
-Ubuntu v1.6.2 可直接升级：`ccd update --check` 确认目标 v1.6.5，在没有活动 CCD 会话时执行 `ccd update`，再用 `ccd -version` 和 `ccd -v` 核对。无需中间版本、重装官方组件或重新登录。保留原有 GUI 与 CLI 的链接。
+已初始化的 v1.6.2 或 v1.6.5 可直接升级：`ccd update --check` 确认目标 v1.6.6，在没有活动 CCD 会话时执行 `ccd update`，再用 `ccd -version` 和 `ccd -v` 核对。无需中间版本、重装官方组件或重新登录。保留原有 GUI 与 CLI 的链接。
 
 **更新自愿。** 普通启动只检查和提示，`ccd update --check` 只检查，不安装。决定替换启动器时再执行 `ccd update`。这些操作不会升级或降级官方客户端。v1.6.2 的 `update --plan` 可能触发自更新，不能用来预览。
 
@@ -16,24 +16,40 @@ Ubuntu v1.6.2 可直接升级：`ccd update --check` 确认目标 v1.6.5，在�
 2. **启动官方客户端**：使用结构化参数启动客户端，并先检查客户端将要使用的端点是否为本启动器已验证的回环转发。
 3. **版本管理**：为启动器执行带签名的自更新，并使用带签名的兼容性清单，选择与服务器实际报告协议相匹配的官方客户端版本。
 
-启动器绝不读取、存储或传输服务令牌、SSH 私钥或 Claude OAuth 凭据；绝不发送模型请求，也绝不升级服务器。
+启动器不读取、存储或传输服务令牌或 Claude OAuth 凭据；不发送模型请求，也不升级服务器。设备隧道密钥由本机系统 `ssh-keygen` 生成且不会离开设备；激活码推导的一次性私钥只在 SSH 注册连接期间存在，随后立即删除。
+
+## 公开版首次安装
+
+两端提供同一批 11 个附件。**公开 Release 不包含完整离线安装包、官方客户端、部署参数或 CCD-Admin 管理安装包。** 首次升级脚本仅供已有安装升级，新设备不运行该脚本。
+
+1. 把 11 个附件按原名下载到一个空目录，排除平台自动生成的源码压缩包。使用独立可信的 v1.6.6 源码和 Python 3.10+、`cryptography`、Go 工具链，在源码根目录执行 `python -B packaging/release.py verify --dir <下载目录>`，核验两份 Ed25519 签名和全部签名摘要。确认 `BUILD_MODE` 为 `public`，`BUILD_COMMIT` 与可信版本标签对应的提交一致。任何不符都不要运行。
+2. Windows x64：把 `ccd-1.6.6-windows-amd64.exe` 复制到新目录，命名为 `CCD.exe`。可选的 `ccd-gui-1.6.6-windows-amd64.exe` 放在同一目录，命名为 `CCD-GUI.exe`。在该目录的 PowerShell 中运行 `.\CCD.exe -version`。
+3. Ubuntu：用 `uname -m` 确认架构。`x86_64` 选 `ccd-1.6.6-linux-amd64`，`aarch64` 选 `ccd-1.6.6-linux-arm64`。将所选文件安装为 `~/.local/bin/ccd`（权限 0755），运行 `~/.local/bin/ccd -version`。
+4. 准备 OpenSSH 客户端和与服务端协议匹配的官方 `ccdt`。通过可信渠道向管理员获取 SSH 地址、主机公钥和 TLS 指纹；核实主机公钥后加入 `~/.ssh/known_hosts`。运行 `.\CCD.exe` 或 `~/.local/bin/ccd`，按向导设置。未启用自助注册或没有激活码时选择方式 2（手动公钥授权）。激活码只在提示符下输入，登录由官方客户端完成。
+
+完整私有离线包由部署负责人另行提供。启动器自更新使用签名摘要和本平台二进制，无需完整离线包。
+公开版默认使用 Gitee。需要 GitHub 备用源时，在已有 `~/.ccd/config.json` 中把 `launcher_repo` 设为 `YZCJWDS/ccd-launcher`，保留其他字段。双源配置下，一个平台的版本查询失败时仍可查询另一平台。验签失败会停止更新。
 
 ## 构建
 
-```bash
-go vet ./... && go test ./...
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/CCD.exe .
-GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/ccd-linux-amd64 .
-GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/ccd-linux-arm64 .
-```
-
-**公开构建**不包含服务器地址、TLS 指纹或 SSH 主机密钥。**私有构建**会在链接时从未跟踪的文件注入这些配置：
+发布构建和离线包构建显式区分模式。公开模式不打开任何部署配置文件，即使 `packaging/deploy.local.env` 存在也一样。私有模式必须同时显式指定 `--mode private` 与 `--deploy-env`；其默认值支持自动连接 VPS 和新设备激活码注册。
 
 ```bash
-cp -n packaging/deploy.local.env.example packaging/deploy.local.env   # 仅首次初始化，保留已有配置
+python -B packaging/release.py build --version 1.6.6 --mode public
+python -B packaging/release.py build --version 1.6.6 --mode private --deploy-env packaging/deploy.local.env
+python -B packaging/build_packages.py --launcher-version 1.6.6 --mode public
+python -B packaging/build_packages.py --launcher-version 1.6.6 --mode private --deploy-env packaging/deploy.local.env
 ```
 
-如果 `main.go` 中的版本与 `--version` 不一致、签名密钥与编译进 `signing.go` 的公钥不匹配，或缺少已签名产物，`packaging/release.py` 将拒绝构建。
+输出目录按模式隔离：`dist-public-*`、`release-public-*`、`packages-public-*` 与对应的 `private` 目录。公开发布闸门检查最终签名二进制中的构建模式和部署链接值；打包闸门从最终 ZIP/TAR 附件提取启动器并进行同样检查。私有产物会被公开发布闸门拒绝。
+
+v1.6.6 起公开构建不读取部署文件。旧工具会自动读取本地部署文件，历史源码默认构建的脱敏结果不能证明实际历史 Release 附件无部署参数。旧附件只能用 `release.py verify --dir <原目录>` 验签，不能通过新的公开发布闸门重新上传。
+
+已初始化设备切换公开构建后继续使用原配置、设备密钥、SSH 主机信任和 TLS 指纹，无须重新激活或登录。同版本 `ccd update` 按设计不替换；同版本私有转公开需离线替换程序文件，后续更高版本走签名更新。私有离线包无需与公开二进制逐字节一致。
+
+`release.py build` 要求干净的已提交源码树和准确指向 `HEAD` 的版本标签。发布前的本地开发打包使用 `build_packages.py`，并显式选择模式。
+
+如果 `main.go` 中的版本与 `--version` 不一致、签名密钥与编译进 `signing.go` 的公钥不匹配，或最终待发布附件不符合公开模式，构建或发布校验将被拒绝。
 
 ## 命令
 
@@ -48,6 +64,7 @@ cp -n packaging/deploy.local.env.example packaging/deploy.local.env   # 仅首�
 | `ccd -gui` | 确保隧道已建立，并启动官方桌面客户端 |
 | `ccd -check` | 只读诊断（配置、客户端、端口、租约、更新） |
 | `ccd -v` | 仅验证隧道和服务器 |
+| `ccd -activate` | 凭激活码注册本设备（CCD-Admin 5) 签发）；激活码在提示符下输入，不作为参数 |
 | `ccd -setup` / `-ssh-auth` / `-install-ccdt` / `-login` | 管理操作 |
 | `ccd update --check` | 检查是否发布了更新版本的启动器（不做任何更改） |
 | `ccd update` | 安装已签名的新启动器，验证失败时回滚 |
@@ -61,6 +78,16 @@ cp -n packaging/deploy.local.env.example packaging/deploy.local.env   # 仅首�
 | `ccd update --rollback` | 核对服务端状态后，分别按原始记录回滚客户端 |
 
 `--` 后只能跟 `--all` 和 `--json`。启动器会拒绝 `-s` / `--server`：该参数会使官方客户端连接到未经本启动器验证的服务器。
+
+## 激活码自助注册（可选，需管理员另行启用）
+
+CCD-Admin 新增 5)–9)：签发 16 位激活码（1 小时 / 24 小时 / 7 天 / 永久）、查看与撤销激活码，以及启用和回滚服务端组件。新设备在向导中输入激活码（或运行 `ccd -activate`）即自行注册，管理电脑此时不需要在线。
+
+* 激活码**就是**一把带到期时间、只能执行注册脚本的 SSH 公钥。设备在本地把激活码推导成一次性私钥，登录服务器上专用的注册账户，走现有的 SSH 端口：没有常驻服务、数据库或新端口。
+* 每个激活码只注册一台设备；有效期只限制注册。设备激活后一直可用，直到在 CCD-Admin 3) 中撤销；激活码过期、被撤销或已使用都不影响已激活的设备。
+* 服务端组件只在管理员于 CCD-Admin 8) 中输入确认词后安装：一个专用账户、`sshd_config` 末尾一个只作用于该账户的 `Match` 块、一条只放行注册脚本的 sudoers 规则，以及注册脚本本身。该账户没有 shell、SFTP、SCP 和任何端口转发。
+* **已有设备不需要任何改动。** 隧道账户、其 `Match` 块、其 `authorized_keys` 里已有的行和 `permitopen` 限制保持原样；已发布的 v1.6.5 启动器照常建立隧道（已在真实 sshd 上验证），原有「手动公钥授权」方式保留。9) 只移除 8) 新增的内容，已授权设备全部保留。
+* 需要 OpenSSH ≥ 7.7。尚未在任何生产服务器上启用。
 
 ## 更新信任模型
 
@@ -85,7 +112,7 @@ cp -n packaging/deploy.local.env.example packaging/deploy.local.env   # 仅首�
 * 是否经过测试，以及是否已**批准**使用；
 * 所需的最低启动器版本、已知问题和升级要求。
 
-v1.6.5 内置 `packaging/compat.json`，与 `compat-2026.12.15` 的清单均为 v4。0.3.27、0.3.28、0.3.29、0.3.30 分别使用协议 33、34、35、36。每次加载缓存都会验签。仅更高版本的有效缓存优先，同版或旧版不覆盖内置清单。
+v1.6.6 内置 `packaging/compat.json`，与 `compat-2026.12.15` 的清单均为 v4。0.3.27、0.3.28、0.3.29、0.3.30 分别使用协议 33、34、35、36。每次加载缓存都会验签。仅更高版本的有效缓存优先，同版或旧版不覆盖内置清单。
 
 启动时无法精确识别客户端版本，才限时查询独立签名清单，比较两端已验签的清单版本号。无法确认时报告 `unknown` 并停止；协议不匹配时也停止。GUI 按自身内置客户端核验。安装审批不影响已安装且协议匹配的客户端启动。端点与指纹校验保持启用。
 
@@ -102,6 +129,16 @@ python -B packaging/publish_release.py --version 1.6.5 --dir /path/to/release-1.
 python -B packaging/publish_compat.py --version 1.6.5 --tag compat-2026.12.15 --dir /path/to/release-1.6.5 --verify-only
 ```
 
+上面的历史发布核验命令仅用于旧标签下的旧工具；当前工具会拒绝含私有参数的旧附件。v1.6.6 在干净、已提交且准确标记的新标签下构建，公开批次不传 `--package`：
+
+```bash
+python -B packaging/release.py build --version 1.6.6 --mode public
+python -B packaging/release.py verify --dir release-public-1.6.6
+python -B packaging/publish_release.py --version 1.6.6 --preflight-only
+```
+
+发布工具只上传该签名批次中的 11 个附件，并复核实际上传暂存副本。若后续版本计划发布归档，也必须通过完整文件清单、官方组件固定摘要、安装脚本 / 文档原文以及部署参数检查。撤下旧附件须独立批准。
+
 该脚本支持幂等执行：已有的发布会被复用，缺少的附件会补充上传；上传失败会重试；最后会从**两个平台**重新下载每个附件，并与本地签名文件及另一平台的文件进行比对。Gitee 使用 `../secrets/gitee-token.txt`、`GITEE_TOKEN` 或 git 凭据助手提供令牌；GitHub 使用官方的 `gh auth login` 会话。脚本不会打印任何令牌。
 
 ## 仓库结构
@@ -112,13 +149,14 @@ python -B packaging/publish_compat.py --version 1.6.5 --tag compat-2026.12.15 --
 | `tunnel_*.go`、`platform*.go`、`proc_inspect.go` | 隧道生命周期、归属证明、探测 |
 | `update.go`、`release_source.go`、`update_replace*.go`、`signing.go` | 启动器自更新、Gitee/GitHub 来源、签名、原子替换 |
 | `compat.go` | 官方客户端兼容性清单及 `update --client` |
+| `activation.go`、`internal/activation/` | 激活码：生成与密钥推导、注册请求及其唯一的一次 SSH 连接 |
 | `config.go` | 保留未知字段的原子配置写入 |
 | `deploy.go` | 构建时部署默认值（公开构建中为空） |
 | `packaging/` | 发布工具（`release.py`、`gitee_release.py`、首次升级模板）、离线打包工具、安装/验证脚本 |
-| `cmd/ccdgui/`、`cmd/ccdadmin/` | Windows GUI 包装器、设备授权管理器 |
+| `cmd/ccdgui/`、`cmd/ccdadmin/` | Windows GUI 包装器；设备授权管理器（设备密钥、激活码、自助注册的启用与回滚） |
 | `.github/workflows/release.yml` | 只读测试，不签名、不发布 |
 
-## 安全约束（自 v1.4.0 起保持不变）
+## 安全约束
 
 * 不开放公共端口；不创建 HTTP/HTTPS/WebSocket 反向代理。
 * 只接受回环监听；发现外部进程占用时只会报告，绝不结束该进程。
@@ -126,6 +164,7 @@ python -B packaging/publish_compat.py --version 1.6.5 --tag compat-2026.12.15 --
 * 不使用 `killall ssh`，也不按端口或 PID 文件结束进程：只有在进程身份和归属均得到证明后才会终止进程。
 * 不会修改官方客户端或服务器，也不会自动升级它们。
 * 启动器绝不发送模型请求。
+* 自助注册只由管理员在 CCD-Admin 中输入确认词后才安装到服务器；它不触碰隧道账户、其中已有的设备授权行和任何端口、防火墙设置。注册连接同样始终校验 SSH 主机密钥。
 
 ## 已知限制
 

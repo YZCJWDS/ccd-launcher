@@ -80,12 +80,73 @@ def find_release(repo: str, tag: str, token: str):
     return None
 
 
-def create_release(repo: str, tag: str, version: str, token: str, *, commit: str):
+def verify_release_quota(repo: str, tag: str, paths, token: str):
+    """Fail closed when known Gitee release assets would exceed its 1 GB quota."""
+    total = 0
+    target_names = set()
+    page = 1
+    while True:
+        status, body = api(
+            "GET", f"/repos/{repo}/releases?per_page=100&page={page}", token
+        )
+        if status != 200:
+            raise GiteeError(f"cannot inspect Gitee attachment quota: HTTP {status}")
+        releases = json.loads(body)
+        if not isinstance(releases, list):
+            raise GiteeError("cannot inspect Gitee attachment quota: malformed release list")
+        for release in releases:
+            assets = release.get("assets", [])
+            if not isinstance(assets, list):
+                raise GiteeError("cannot inspect Gitee attachment quota: malformed asset list")
+            if release.get("tag_name") == tag:
+                target_names.update(a.get("name") for a in assets if isinstance(a, dict))
+            for asset in assets:
+                size = asset.get("size") if isinstance(asset, dict) else None
+                if not isinstance(size, int) or size < 0:
+                    url = asset.get("browser_download_url") if isinstance(asset, dict) else None
+                    if not isinstance(url, str) or urllib.parse.urlparse(url).hostname != "gitee.com":
+                        raise GiteeError("cannot verify Gitee attachment quota: unsafe or missing asset URL")
+                    request = urllib.request.Request(
+                        url, method="HEAD", headers={"User-Agent": "ccd-release-check"}
+                    )
+                    try:
+                        with urllib.request.urlopen(request, timeout=45) as response:
+                            raw_size = response.headers.get("Content-Length", "")
+                            if not response.geturl().startswith("https://"):
+                                raise GiteeError("cannot verify Gitee attachment quota: insecure redirect")
+                            if raw_size.isdigit():
+                                size = int(raw_size)
+                            else:
+                                # Gitee's generated source archives omit Content-Length.
+                                # Stream and count them without retaining the payload.
+                                size = 0
+                                while True:
+                                    chunk = response.read(1024 * 1024)
+                                    if not chunk:
+                                        break
+                                    size += len(chunk)
+                                    if size > 1_000_000_000:
+                                        raise GiteeError("Gitee attachment exceeds 1 GB while measuring quota")
+                    except (OSError, urllib.error.URLError) as exc:
+                        raise GiteeError("cannot inspect an existing Gitee attachment size") from exc
+                total += size
+        if len(releases) < 100:
+            break
+        page += 1
+    added = sum(os.path.getsize(path) for path in paths if os.path.basename(path) not in target_names)
+    if total + added > 1_000_000_000:
+        raise GiteeError(
+            f"Gitee known release assets plus this release would exceed 1 GB ({total + added} bytes)"
+        )
+    return total, added
+
+
+def create_release(repo: str, tag: str, version: str, token: str, *, commit: str, notes: str = ""):
     payload = {
         "access_token": token,
         "tag_name": tag,
         "name": f"CCD launcher {version}",
-        "body": (
+        "body": notes or (
             f"CCD 启动器 {version}。\n\n"
             "- 启动器自更新（Ed25519 签名 + 完整 SHA256 校验 + 失败回滚）\n"
             "- Gitee 为首选更新源，GitHub 为备用源\n"

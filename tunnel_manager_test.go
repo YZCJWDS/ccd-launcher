@@ -252,8 +252,8 @@ func TestProtocolTableMatchesTheOfficialHistory(t *testing.T) {
 	if _, ok := protocolIntroducedBy("9.9.9"); ok {
 		t.Fatal("an unknown release must not be guessed")
 	}
-	if highestKnownProtocol() != 36 {
-		t.Fatalf("newest known protocol must be 36, got %d", highestKnownProtocol())
+	if highestKnownProtocol() != 38 {
+		t.Fatalf("newest known protocol must be 38, got %d", highestKnownProtocol())
 	}
 	// A release that introduced no new protocol speaks the previous number.
 	if p, ok := protocolSpokenBy("0.3.24"); !ok || p != 31 {
@@ -261,6 +261,14 @@ func TestProtocolTableMatchesTheOfficialHistory(t *testing.T) {
 	}
 	if p, ok := protocolSpokenBy("0.3.22"); !ok || p != 30 {
 		t.Fatalf("0.3.22 must speak protocol 30, got %d (known=%v)", p, ok)
+	}
+	for _, item := range []struct {
+		version  string
+		protocol int
+	}{{"0.3.31", 37}, {"0.3.32", 38}, {"0.3.33", 38}} {
+		if p, ok := protocolSpokenBy(item.version); !ok || p != item.protocol {
+			t.Fatalf("%s must speak protocol %d, got %d (known=%v)", item.version, item.protocol, p, ok)
+		}
 	}
 	if _, ok := protocolSpokenBy("0.2.0"); ok {
 		t.Fatal("a release older than the history must not be guessed")

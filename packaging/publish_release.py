@@ -26,12 +26,36 @@ def github(*args, missing_ok=False):
     return r.stdout
 
 
-def attach(platform, signed, tag, paths, token_file):
+def changelog_notes(version: str) -> str:
+    changelog = Path(g.LAUNCHER) / "CHANGELOG.md"
+    text = changelog.read_text(encoding="utf-8")
+    match = re.search(
+        rf"^## v{re.escape(version)}（[^\n]*\n(.*?)(?=^## v|\Z)",
+        text, re.MULTILINE | re.DOTALL,
+    )
+    if not match or not match.group(1).strip():
+        raise PublishError(f"CHANGELOG.md has no release notes for v{version}")
+    return match.group(1).strip()
+
+
+def check_gitee_local_sizes(source: Path, names) -> int:
+    sizes = {name: (source / name).stat().st_size for name in names}
+    oversized = {name: size for name, size in sizes.items() if size > 100_000_000}
+    if oversized:
+        raise PublishError(f"Gitee per-attachment limit (100 MB) exceeded: {sorted(oversized)}")
+    total = sum(sizes.values())
+    if total > 1_000_000_000:
+        raise PublishError("Gitee repository attachment limit (1 GB) exceeded by this release set")
+    print(f"[+] Gitee size preflight: {len(sizes)} files, {total} bytes; each below 100 MB")
+    return total
+
+
+def attach(platform, signed, tag, paths, token_file, notes):
     if platform == "gitee":
         repo = REPOS[platform]
         token = g.resolve_token(token_file)
         rel = g.find_release(repo, tag, token) or g.create_release(
-            repo, tag, signed.version, token, commit=signed.commit)
+            repo, tag, signed.version, token, commit=signed.commit, notes=notes)
         if rel.get("tag_name") != tag or rel.get("prerelease"):
             raise PublishError("Gitee did not return the requested stable release")
         have = {a["name"] for a in rel.get("assets", [])}
@@ -42,7 +66,7 @@ def attach(platform, signed, tag, paths, token_file):
     info = github("view", tag, "--json", "assets,isDraft,isPrerelease,tagName", missing_ok=True)
     if info is None:
         github("create", tag, "--verify-tag", "--title", f"CCD launcher {tag}",
-               "--notes", f"Signed artifacts from {signed.commit}",
+               "--notes", notes,
                *(["--latest=false"] if tag.startswith("compat-") else []), *map(str, paths))
         return
     rel = json.loads(info)
@@ -92,9 +116,11 @@ def main(argv=None, *, compat=False):
     tag = args.tag if compat else "v" + args.version
     if compat and not re.fullmatch(r"compat-\d{4}\.\d{2}\.\d{2}", tag):
         raise PublishError("compatibility tag must be compat-YYYY.MM.DD")
-    source = args.dir or Path(g.LAUNCHER) / f"release-{args.version}"
+    source = args.dir or Path(g.LAUNCHER) / f"release-public-{args.version}"
     signed = verify_local(source, args.version)
     names = ["compat.json", "compat.json.ed25519"] if compat else list(signed.hashes)
+    check_gitee_local_sizes(source, names)
+    notes = changelog_notes(args.version) if not compat else f"Signed compatibility manifest from {signed.commit}"
     with tempfile.TemporaryDirectory(prefix="ccd-publish-") as tmp:
         stage = Path(tmp) / "signed"
         signed.stage(source, stage)
@@ -104,10 +130,16 @@ def main(argv=None, *, compat=False):
         verify_sources(signed, tag)
         if args.publish:
             for platform in REPOS:
+                if platform == "gitee":
+                    token = g.resolve_token(args.token_file)
+                    existing, added = g.verify_release_quota(
+                        REPOS[platform], tag, [stage / n for n in names], token
+                    )
+                    print(f"[+] Gitee known release attachment usage: {existing} bytes; adding {added} bytes")
                 for attempt in range(1, args.retries + 1):
                     signed.check_copy(stage)
                     try:
-                        attach(platform, signed, tag, [stage / n for n in names], args.token_file)
+                        attach(platform, signed, tag, [stage / n for n in names], args.token_file, notes)
                         break
                     except (PublishError, g.GiteeError, OSError, subprocess.SubprocessError):
                         if attempt == args.retries:

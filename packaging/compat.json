@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "manifest_version": 4,
-  "issued_at": "2026-12-15T00:00:00Z",
+  "manifest_version": 5,
+  "issued_at": "2026-12-22T00:00:00Z",
   "min_launcher_version": "1.6.0",
   "clients": [
     {
@@ -306,6 +306,86 @@
           "name": "cc-desk-tunnel-server-0.3.30.tar.gz",
           "sha256": "7f385182e899f0f74736dd04b25fef3627aa48e9366c7c70bb86a5fdf9389a91",
           "size": 2979893
+        }
+      ]
+    },
+    {
+      "version": "0.3.31",
+      "protocol": 37,
+      "tested": false,
+      "approved": false,
+      "recognition_only": true,
+      "min_launcher_version": "1.6.6",
+      "release_repo": "sun168567/cc-desk-tunnel",
+      "release_tag": "v0.3.31",
+      "notes": "Protocol 37 verified against the official v0.3.31 PROTOCOL_HISTORY. Recognition only; this local build does not approve installation.",
+      "assets": []
+    },
+    {
+      "version": "0.3.32",
+      "protocol": 38,
+      "tested": false,
+      "approved": false,
+      "recognition_only": true,
+      "min_launcher_version": "1.6.6",
+      "release_repo": "sun168567/cc-desk-tunnel",
+      "release_tag": "v0.3.32",
+      "notes": "Protocol 38 verified against the official v0.3.32 PROTOCOL_HISTORY. Recognition only; use v0.3.33 for the corrected release.",
+      "assets": []
+    },
+    {
+      "version": "0.3.33",
+      "protocol": 38,
+      "tested": false,
+      "approved": false,
+      "min_launcher_version": "1.6.6",
+      "release_repo": "sun168567/cc-desk-tunnel",
+      "release_tag": "v0.3.33",
+      "notes": "Protocol 38 verified against the official v0.3.33 release.json and PROTOCOL_HISTORY. Mapping recognition only; installation remains unapproved until platform testing and explicit review.",
+      "upgrade_requirement": "The official v0.3.33 release requires CLI, GUI and server protocol 38 to be aligned. This launcher never upgrades the server.",
+      "assets": [
+        {
+          "os": "windows",
+          "arch": "amd64",
+          "name": "ccdt-0.3.33-windows-x64.zip",
+          "sha256": "670ed1f60b84f9f35ca461c1f2d277d6ead6ca0e90296072819e19b49cdccbc9",
+          "size": 147626018
+        },
+        {
+          "os": "linux",
+          "arch": "amd64",
+          "name": "ccdt-0.3.33-linux-x64.tar.gz",
+          "sha256": "56609d63b23abc8344f5b696e355bab3ec22bf4b6ebd1df2d4d64c202703af3b",
+          "size": 45838215
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "name": "ccdt-0.3.33-linux-arm64.tar.gz",
+          "sha256": "e6aede31d1ee968d82191666d2c538c09ebc26fa98da31b5ef9ab716da17f227",
+          "size": 45524180
+        },
+        {
+          "kind": "gui",
+          "os": "windows",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-Setup-0.3.33-x64.exe",
+          "sha256": "524a4de06a05392619167ca90b8ca0b84527cd4d94e11df7470f6740e9395609",
+          "size": 226742513
+        },
+        {
+          "kind": "gui",
+          "os": "linux",
+          "arch": "amd64",
+          "name": "CC-Desk-Tunnel-0.3.33-linux-amd64.deb",
+          "sha256": "68bcf414c2998bed9f34b71b9b8a2f5d4fb8997d3b4f407111c5d9613838d879",
+          "size": 136192292
+        },
+        {
+          "kind": "server",
+          "name": "cc-desk-tunnel-server-0.3.33.tar.gz",
+          "sha256": "bce6bf48fde86badbccba2c79bb180c70765bcfecc3596c184113cc43d79bcd9",
+          "size": 3054881
         }
       ]
     }

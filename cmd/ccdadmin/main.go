@@ -27,7 +27,7 @@ import (
 
 const (
 	appName    = "ccd-admin"
-	appVersion = "1.0.0"
+	appVersion = "1.1.0"
 	// No deployment values are compiled in: the admin computer already stores
 	// its management connection in ~/.ccd/admin.json, and a fresh install asks
 	// for the host. Keeping the address out of the source means a published
@@ -47,6 +47,9 @@ type adminConfig struct {
 	SSHKey     string `json:"ssh_key"`
 	TunnelUser string `json:"tunnel_user"`
 	TunnelPort string `json:"tunnel_port"`
+	// EnrollUser is the dedicated activation-code account (see activation.go).
+	// Empty or missing means the default; older admin.json files lack it.
+	EnrollUser string `json:"enroll_user,omitempty"`
 }
 
 type authKey struct {
@@ -96,6 +99,11 @@ func menu(cfg *adminConfig) {
 		fmt.Println("  2) 添加设备授权（粘贴设备公钥）")
 		fmt.Println("  3) 撤销指定设备授权")
 		fmt.Println("  4) 初始化/修复服务器隧道账户（首次部署；含 sshd Match 块，执行前会展示完整方案并要求确认）")
+		fmt.Println("  5) 签发激活码（新设备在向导中输入即自行注册；1 小时 / 24 小时 / 7 天 / 永久，每码一台设备）")
+		fmt.Println("  6) 查看激活码与注册记录")
+		fmt.Println("  7) 撤销激活码（不影响已用该码注册的设备）")
+		fmt.Println("  8) 启用/修复激活码自助注册（服务端组件；执行前会展示完整方案并要求输入确认）")
+		fmt.Println("  9) 回滚激活码自助注册（只移除 8) 新增的内容；已授权设备全部保留）")
 		fmt.Println("  0) 退出")
 		fmt.Print("选择: ")
 		line, err := stdin.ReadString('\n')
@@ -112,6 +120,16 @@ func menu(cfg *adminConfig) {
 			revokeDevice(cfg)
 		case "4":
 			setupTunnelAccount(cfg)
+		case "5":
+			issueCode(cfg)
+		case "6":
+			listCodes(cfg)
+		case "7":
+			revokeCode(cfg)
+		case "8":
+			enableEnrollment(cfg)
+		case "9":
+			rollbackEnrollment(cfg)
 		case "0", "q", "Q":
 			return
 		default:
@@ -134,7 +152,8 @@ func sshArgs(cfg *adminConfig, remote string) []string {
 	return args
 }
 
-func sshRun(cfg *adminConfig, remote string) (string, error) {
+// sshRun and sshScript are variables so tests can stand in for the server.
+var sshRun = func(cfg *adminConfig, remote string) (string, error) {
 	c := exec.Command(findSSH(), sshArgs(cfg, remote)...)
 	c.Stdin = nil
 	out, err := c.CombinedOutput()
@@ -143,7 +162,7 @@ func sshRun(cfg *adminConfig, remote string) (string, error) {
 
 // sshScript pipes a root script to the server: same pattern the deployment
 // has used all along (`sudo bash -s` + stdin), so no shell-quoting pitfalls.
-func sshScript(cfg *adminConfig, stdin string) (string, error) {
+var sshScript = func(cfg *adminConfig, stdin string) (string, error) {
 	c := exec.Command(findSSH(), sshArgs(cfg, "sudo -n bash -s")...)
 	c.Stdin = strings.NewReader(stdin)
 	out, err := c.CombinedOutput()
@@ -419,19 +438,8 @@ func revokeDevice(cfg *adminConfig) {
 	}
 	// server-side atomic revoke under flock; the file rewrite happens inside
 	// the lock so a concurrent "add" cannot resurrect the revoked key.
-	script := fmt.Sprintf(`
-set -e
-F=%s
-exec 9>/run/ccd-ak.lock
-flock 9
-grep -vF '%s' "$F" > "$F.tmp" 2>/dev/null || true
-mv "$F.tmp" "$F"
-chmod 600 "$F"
-chown %s:%s "$F"
-echo REVOKED
-`, keysFile(cfg), victim.Blob, cfg.TunnelUser, cfg.TunnelUser)
-	if out, err := sshScript(cfg, script); err != nil || !strings.Contains(out, "REVOKED") {
-		fmt.Println("[!] 远程撤销失败：" + strings.TrimSpace(out))
+	if err := removeAuthorizedKey(cfg, victim.Blob); err != nil {
+		fmt.Println("[!] 远程撤销失败：" + err.Error())
 		fmt.Println("    手动方案：在服务器上编辑 " + keysFile(cfg) + " 删除对应行（sudo nano/vim），")
 		fmt.Println("    或按指纹删除: sudo sed -i.bak '/" + victim.Blob[:20] + "/d' " + keysFile(cfg))
 		return
@@ -443,6 +451,35 @@ echo REVOKED
 		_ = err
 		fmt.Printf("[i] 已向 %s 的活动 sshd 会话发送终止信号。\n", cfg.TunnelUser)
 	}
+}
+
+// removeAuthorizedKey deletes the tunnel account's line that carries blob. The
+// rewrite happens under the lock shared with addDevice and the enrollment
+// helper, so neither can resurrect or lose a line while it runs.
+func removeAuthorizedKey(cfg *adminConfig, blob string) error {
+	script := fmt.Sprintf(`
+set -e
+umask 077
+F=%s
+exec 9>/run/ccd-ak.lock
+flock 9
+grep -vF '%s' "$F" > "$F.tmp" 2>/dev/null || true
+mv "$F.tmp" "$F"
+chmod 600 "$F"
+chown %s:%s "$F"
+echo REVOKED
+`, keysFile(cfg), blob, cfg.TunnelUser, cfg.TunnelUser)
+	out, err := sshScript(cfg, script)
+	if err != nil || !strings.Contains(out, "REVOKED") {
+		return errors.New(strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// restrictedPrefix is the option list every device line must carry: the key
+// may only forward to the loopback control port and may run nothing.
+func restrictedPrefix(port string) string {
+	return fmt.Sprintf(`restrict,port-forwarding,permitopen="127.0.0.1:%s",command="/bin/false" `, port)
 }
 
 // ---------- server bootstrap (explicitly confirmed before running) ----------
@@ -534,6 +571,9 @@ func loadAdminConfig() *adminConfig {
 	var cfg adminConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		fail("admin config unreadable (%s): %v — fix or delete it", adminConfigPath(), err)
+	}
+	if cfg.EnrollUser == "" {
+		cfg.EnrollUser = preEnrollUser
 	}
 	return &cfg
 }

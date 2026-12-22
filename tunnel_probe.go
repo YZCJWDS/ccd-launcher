@@ -184,6 +184,7 @@ var protocolForRelease = map[string]int{
 	"0.3.14": 25, "0.3.15": 26, "0.3.16": 27, "0.3.17": 28, "0.3.18": 29,
 	"0.3.22": 30, "0.3.23": 31, "0.3.25": 32, "0.3.26": 33,
 	"0.3.28": 34, "0.3.29": 35, "0.3.30": 36,
+	"0.3.31": 37, "0.3.32": 38,
 }
 
 // compareVersions compares two plain x.y.z version strings. ok is false when
@@ -238,6 +239,8 @@ func protocolSpokenBy(version string) (int, bool) {
 		return 31, true
 	case "0.3.27":
 		return 33, true
+	case "0.3.33":
+		return 38, true
 	}
 	return protocolIntroducedBy(version)
 }

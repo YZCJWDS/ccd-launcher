@@ -71,7 +71,7 @@ func findCCDLauncher() (string, error) {
 func main() {
 	ccdExe, err := findCCDLauncher()
 	if err != nil {
-		showErrorBox("CCD GUI 启动失败", fmt.Sprintf("未找到 CCD.exe：%v\n\n请确保 CCD-GUI.exe 与 CCD.exe 位于同一目录。（GUI 包装器 %s, commit=%s）", err, buildVersion, buildCommit))
+		showErrorBox("CCD GUI 启动失败", fmt.Sprintf("未找到 CCD.exe：%v\n\n请确保 CCD-GUI.exe 与 CCD.exe 位于同一目录。（GUI 包装器 %s, commit=%s, mode=%s）", err, buildVersion, buildCommit, buildMode))
 		os.Exit(1)
 	}
 

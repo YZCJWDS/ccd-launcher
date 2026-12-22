@@ -37,6 +37,7 @@ var knownConfigKeys = []string{
 	"update_check", "update_check_hours",
 	"ssh_server_alive_interval", "ssh_server_alive_count_max",
 	"terminal_grace_seconds", "reconnect_disabled",
+	"enroll_user",
 }
 
 // configJSON renders the config on top of the file that is already on disk.

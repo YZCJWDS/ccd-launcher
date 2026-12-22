@@ -6,10 +6,12 @@ import "strings"
 // A public source checkout and a public release binary must contain no server
 // address, no certificate fingerprint, no SSH host key and no personal path.
 //
-// A private build injects them at link time from an untracked local file
-// (packaging/deploy.local.env, see packaging/release.py):
+// A private build injects them at link time only when the build tool receives
+// both `--mode private` and an explicit deployment file. Public build tools do
+// not open a local deployment file, even when one exists:
 //
 //	go build -ldflags "\
+//	  -X main.buildMode=private \
 //	  -X main.deploySSHHost=... \
 //	  -X main.deployCertSHA256=... \
 //	  -X main.deployKnownHostsLine=... \
@@ -24,6 +26,9 @@ import "strings"
 // address and the pinned TLS fingerprint. Nothing is guessed and no
 // verification is weakened.
 var (
+	// buildMode is stamped by packaging tools and inspected by the public
+	// publication gate. Raw `go build` binaries are not publication artifacts.
+	buildMode             = "source"
 	deploySSHHost         = ""
 	deploySSHPort         = "22"
 	deployServerPort      = "8787"
@@ -47,7 +52,7 @@ func deployServerURLOr() string {
 
 // deployPreseeded reports whether this build carries a deployment profile.
 func deployPreseeded() bool {
-	return deploySSHHost != "" && deployCertSHA256 != ""
+	return buildMode == "private" && deploySSHHost != "" && deployCertSHA256 != ""
 }
 
 // knownHostsToken returns the public-key blob of a known_hosts line, which is

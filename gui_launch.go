@@ -7,24 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"time"
 )
 
 // Check the client shipped with this desktop, not an unrelated CLI on PATH.
 func desktopClientVersion(guiExe string) string {
-	real, err := filepath.EvalSymlinks(guiExe)
-	if err != nil {
-		return ""
-	}
-	dir := filepath.Join(filepath.Dir(real), "resources", "ccdt")
-	names := []string{filepath.Join("bin", "ccdt")}
-	if runtime.GOOS == "windows" {
-		names = []string{"ccdt.cmd", filepath.Join("bin", "ccdt.cmd"), "ccdt.exe"}
-	}
-	for _, name := range names {
-		if path := filepath.Join(dir, name); isFile(path) {
+	for _, path := range guiEmbeddedCcdtCandidates(guiExe, runtime.GOOS) {
+		if isFile(path) {
 			return ccdtVersion(path)
 		}
 	}

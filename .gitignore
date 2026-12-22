@@ -3,11 +3,24 @@ dist/
 dist-*/
 release-*/
 packages-*/
+# Keep the modes visibly separate in local build and package outputs.
+dist-public-*/
+dist-private-*/
+release-public-*/
+release-private-*/
+packages-public-*/
+packages-private-*/
+private-builds/
+admin-package-preflight-*/
+admin-packages-preflight-*/
 *.exe
 
 # The deployment profile of a private build: real server address, pinned TLS
 # fingerprint, server SSH host key. Public builds leave it out entirely.
 packaging/deploy.local.env
+packaging/deploy.*.env
+!packaging/deploy.local.env.example
+*.test
 
 # Operator handoff/operations docs describe the real deployment (addresses,
 # fingerprints, runbooks). Only the packaged end-user HTML is public.

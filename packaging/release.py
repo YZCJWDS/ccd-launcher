@@ -26,6 +26,7 @@ Usage
 import argparse
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,23 @@ GUI_ARTIFACT = "ccd-gui-{ver}-windows-amd64.exe"
 COMMIT_RE = r"[0-9a-f]{40}"
 VERSION_RE = r"[0-9]+\.[0-9]+\.[0-9]+"
 SIDECARS = {"SHA256SUMS", "SHA256SUMS.ed25519", "compat.json.ed25519"}
+DEPLOY_DEFAULTS = {
+    "main.deploySSHHost": "", "main.deploySSHPort": "22",
+    "main.deployServerPort": "8787", "main.deployServerURL": "",
+    "main.deployCertSHA256": "", "main.deployKnownHostsLine": "",
+    "main.deployTunnelUser": "ccd-tunnel", "main.deployLauncherRepo": "",
+    "main.deployKnownHostsToken": "",
+}
+DEPLOY_ENV_TO_STAMP = {
+    "CCD_DEPLOY_SSH_HOST": "main.deploySSHHost",
+    "CCD_DEPLOY_SSH_PORT": "main.deploySSHPort",
+    "CCD_DEPLOY_SERVER_PORT": "main.deployServerPort",
+    "CCD_DEPLOY_SERVER_URL": "main.deployServerURL",
+    "CCD_DEPLOY_CERT_SHA256": "main.deployCertSHA256",
+    "CCD_DEPLOY_KNOWN_HOSTS": "main.deployKnownHostsLine",
+    "CCD_DEPLOY_TUNNEL_USER": "main.deployTunnelUser",
+    "CCD_LAUNCHER_REPO": "main.deployLauncherRepo",
+}
 
 
 class ReleaseError(Exception):
@@ -158,25 +176,58 @@ def parse_deploy_env(path: str) -> dict:
 
 
 def deploy_ldflags(env: dict) -> str:
-    mapping = [
-        ("CCD_DEPLOY_SSH_HOST", "deploySSHHost"),
-        ("CCD_DEPLOY_SSH_PORT", "deploySSHPort"),
-        ("CCD_DEPLOY_SERVER_PORT", "deployServerPort"),
-        ("CCD_DEPLOY_SERVER_URL", "deployServerURL"),
-        ("CCD_DEPLOY_CERT_SHA256", "deployCertSHA256"),
-        ("CCD_DEPLOY_KNOWN_HOSTS", "deployKnownHostsLine"),
-        ("CCD_DEPLOY_TUNNEL_USER", "deployTunnelUser"),
-        ("CCD_LAUNCHER_REPO", "deployLauncherRepo"),
-    ]
     parts = []
-    for env_key, var in mapping:
+    for env_key, stamp in DEPLOY_ENV_TO_STAMP.items():
         value = env.get(env_key, "")
         if not value:
             continue
         if '"' in value or "\n" in value:
             raise ReleaseError(f"{env_key} 含引号或换行，无法安全注入")
-        parts.append(f'-X "main.{var}={value}"')
+        parts.append(f'-X "{stamp}={value}"')
     return " ".join(parts)
+
+
+def deployment_stamps(env: dict) -> dict:
+    stamps = dict(DEPLOY_DEFAULTS)
+    for env_key, stamp in DEPLOY_ENV_TO_STAMP.items():
+        if env.get(env_key):
+            stamps[stamp] = env[env_key]
+    return stamps
+
+
+def validate_private_deployment(env: dict) -> None:
+    required = ("CCD_DEPLOY_SSH_HOST", "CCD_DEPLOY_CERT_SHA256", "CCD_DEPLOY_KNOWN_HOSTS")
+    if any(not env.get(key, "").strip() for key in required):
+        raise ReleaseError("private deployment requires SSH host, TLS fingerprint and SSH host key")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", env["CCD_DEPLOY_CERT_SHA256"].replace(":", "")):
+        raise ReleaseError("private deployment has an invalid TLS fingerprint")
+    fields = env["CCD_DEPLOY_KNOWN_HOSTS"].split()
+    if len(fields) < 3 or not fields[1].startswith(("ssh-", "ecdsa-")):
+        raise ReleaseError("private deployment has an invalid known_hosts line")
+    for key in ("CCD_DEPLOY_SSH_PORT", "CCD_DEPLOY_SERVER_PORT"):
+        value = env.get(key, "22" if key.endswith("SSH_PORT") else "8787")
+        if not value.isdigit() or not 1 <= int(value) <= 65535:
+            raise ReleaseError("private deployment has an invalid port")
+
+
+def verify_public_text(data: bytes, name: str) -> None:
+    patterns = [
+        rb"(?i)(?:CCD_DEPLOY_[A-Z_]+|main\.deploy[A-Za-z]+)\s*=",
+        rb"(?i)(?:BUILD_MODE\s*[=:]\s*private|main\.buildMode=private)",
+        rb"(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-\S+)\s+[A-Za-z0-9+/]{40,}",
+        rb"""(?i)(?:cert_sha256|tls_fingerprint|ssh_host|known_hosts_line)["']?\s*[:=]\s*["']?[A-Za-z0-9\[]""",
+    ]
+    if any(re.search(p, data) for p in patterns):
+        raise ReleaseError(f"{name}: deployment parameter or private build marker in public attachment")
+    for token in re.findall(rb"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", data):
+        try:
+            addr = ipaddress.ip_address(token.decode())
+        except ValueError:
+            continue
+        if not (addr.is_loopback or addr.is_unspecified or
+                any(addr in ipaddress.ip_network(net) for net in
+                    ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"))):
+            raise ReleaseError(f"{name}: non-example server address in public attachment")
 
 
 # ---------- local source gate ----------
@@ -324,8 +375,10 @@ def validate_compat(m: dict) -> None:
         if c.get("release_tag") != "v" + ver:
             raise ReleaseError(f"compat.json 的 {ver} 缺少 release_tag")
         assets = c.get("assets") or []
-        if not assets:
+        if not assets and not c.get("recognition_only"):
             raise ReleaseError(f"compat.json 的 {ver} 没有产物")
+        if c.get("recognition_only") and (c.get("tested") or c.get("approved")):
+            raise ReleaseError(f"compat.json 的 {ver} 识别-only 条目不能标记 tested/approved")
         for a in assets:
             kind = a.get("kind") or "cli"
             if kind not in ("cli", "gui", "server"):
@@ -379,11 +432,26 @@ def binaries(version: str):
     yield "windows/amd64", GUI_ARTIFACT.format(ver=version), True
 
 
+def package_names(version: str) -> set:
+    return {f"CCD-Client-{version}-windows-x64.zip",
+            f"ccd-client-{version}-ubuntu-amd64.tar.gz",
+            f"ccd-client-{version}-ubuntu-arm64-cli.tar.gz"}
+
+
+def verify_package(path, mode, version=None, commit=None):
+    # Lazy import: package tooling shares the binary inspector in this module.
+    import build_packages
+    try:
+        build_packages.verify_package_attachment(str(path), mode, version, commit)
+    except build_packages.BuildError as exc:
+        raise ReleaseError(str(exc)) from exc
+
+
 def go_build(root: Path, out: Path, target: str, gui: bool, version: str,
-             commit: str, deploy: str) -> None:
+             commit: str, mode: str, deploy: str) -> None:
     goos, goarch = target.split("/")
     var = "buildVersion" if gui else "appVersion"
-    flags = f"-X main.buildCommit={commit} -X main.{var}={version}"
+    flags = f"-X main.buildCommit={commit} -X main.{var}={version} -X main.buildMode={mode}"
     if deploy and not gui:
         flags += " " + deploy
     cmd = ["go", "build", "-trimpath", "-buildvcs=true", "-mod=readonly",
@@ -406,8 +474,8 @@ def image_ranges(data: bytes, target: str):
             raise ReleaseError("Expected an amd64 PE32+ image")
         base, = struct.unpack_from("<Q", data, opt + 24)
         for i in range(count):
-            addr, size, offset = struct.unpack_from("<III", data, opt + opt_size + i * 40 + 12)
-            yield base + addr, size, offset
+            virtual, addr, size, offset = struct.unpack_from("<IIII", data, opt + opt_size + i * 40 + 8)
+            yield base + addr, max(virtual, size), offset, size
     elif target.startswith("linux/") and data.startswith(b"\x7fELF\x02\x01"):
         machine, = struct.unpack_from("<H", data, 18)
         if machine != {"linux/amd64": 62, "linux/arm64": 183}[target]:
@@ -415,9 +483,9 @@ def image_ranges(data: bytes, target: str):
         phoff, = struct.unpack_from("<Q", data, 32)
         step, count = struct.unpack_from("<HH", data, 54)
         for i in range(count):
-            kind, offset, addr, size = struct.unpack_from("<I4xQQ8xQ", data, phoff + i * step)
+            kind, offset, addr, size, memory = struct.unpack_from("<I4xQQ8xQQ", data, phoff + i * step)
             if kind == 1:  # PT_LOAD
-                yield addr, size, offset
+                yield addr, memory, offset, size
     else:
         raise ReleaseError(f"Not a {target} binary")
 
@@ -442,28 +510,54 @@ def verify_stamps(path: Path, target: str, stamps: dict) -> None:
     ranges = list(image_ranges(data, target))
 
     def at(addr, length):
-        for start, size, offset in ranges:
+        for start, size, offset, raw_size in ranges:
             if start <= addr and addr + length <= start + size:
                 pos = offset + addr - start
-                return data[pos:pos + length]
+                available = max(0, min(length, raw_size - (addr - start)))
+                return data[pos:pos + available] + b"\0" * (length - available)
         raise ReleaseError(f"Invalid linked address in {path.name}")
 
     for name, value in stamps.items():
-        if name not in symbols or name + ".str" not in symbols:
+        encoded = value.encode("utf-8")
+        if name not in symbols:
             raise ReleaseError(f"{path.name}: missing linker stamp {name}")
         ptr, length = struct.unpack("<QQ", at(symbols[name], 16))
-        if (ptr != symbols[name + ".str"] or length != len(value) or
-                at(ptr, length + 1) != value.encode("ascii") + b"\0"):
+        string_symbol = symbols.get(name + ".str")
+        if (length != len(encoded) or
+                (string_symbol is not None and ptr != string_symbol) or
+                (length and at(ptr, length) != encoded)):
             raise ReleaseError(f"{path.name}: incorrect linker stamp {name}")
 
 
-def verify_binary(path: Path, target: str, gui: bool, version: str, commit: str, *, run: bool) -> None:
+def verify_present_stamps(path: Path, target: str, stamps: dict) -> None:
+    """Check every requested linker value that the final binary actually carries."""
+    nm = subprocess.run(["go", "tool", "nm", str(path)], cwd=path.parent,
+                        env=tool_env(), capture_output=True)
+    if nm.returncode:
+        raise ReleaseError(f"Cannot inspect symbols in {path.name}")
+    symbol_types = {}
+    for line in nm.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 3:
+            symbol_types[fields[2].decode(errors="replace")] = fields[1].decode(errors="replace")
+    # Inspect live defaults too: source literals do not have a .str symbol.
+    # Only variables eliminated as unused by the linker may be absent.
+    present = {name: value for name, value in stamps.items()
+               if name in symbol_types or name + ".str" in symbol_types}
+    if present:
+        verify_stamps(path, target, present)
+
+
+def verify_binary(path: Path, target: str, gui: bool, version: str, commit: str,
+                  mode: str | None, *, run: bool, deployment=None) -> None:
     result = subprocess.run(["go", "version", "-m", "-json", str(path)], cwd=path.parent,
                             env=tool_env(), capture_output=True)
     if result.returncode:
         raise ReleaseError(f"Cannot read Go metadata for {path.name}")
     info = json.loads(result.stdout)
     settings = {item["Key"]: item["Value"] for item in info["Settings"]}
+    if mode == "public" and re.search(r"main\.deploy[A-Za-z]+\s*=", settings.get("-ldflags", "")):
+        raise ReleaseError(f"{path.name}: deployment linker input in public binary")
     goos, goarch = target.split("/")
     required = {"vcs": "git", "vcs.revision": commit, "vcs.modified": "false",
                 "GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0", "-trimpath": "true"}
@@ -472,8 +566,15 @@ def verify_binary(path: Path, target: str, gui: bool, version: str, commit: str,
             info["Main"]["Version"] != "v" + version or len(settings) != len(info["Settings"]) or
             any(settings.get(k) != v for k, v in required.items())):
         raise ReleaseError(f"{path.name}: wrong package, version, platform or dirty Go metadata")
-    verify_stamps(path, target, {"main.buildCommit": commit,
-                                 "main.buildVersion" if gui else "main.appVersion": version})
+    stamps = {"main.buildCommit": commit,
+              "main.buildVersion" if gui else "main.appVersion": version}
+    if mode is not None:
+        stamps["main.buildMode"] = mode
+    verify_stamps(path, target, stamps)
+    if not gui and mode == "public":
+        verify_present_stamps(path, target, DEPLOY_DEFAULTS)
+    elif not gui and deployment is not None:
+        verify_present_stamps(path, target, deployment)
     machine = platform.machine().lower()
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
     if run and not gui and target == f"{platform.system().lower()}/{arch}":
@@ -484,18 +585,20 @@ def verify_binary(path: Path, target: str, gui: bool, version: str, commit: str,
             raise ReleaseError(f"{path.name}: unexpected -version output")
 
 
-def verify_binaries(directory: Path, version: str, commit: str, *, run=True) -> None:
+def verify_binaries(directory: Path, version: str, commit: str, mode: str | None = None, *,
+                    run=True, deployment=None) -> None:
     for target, name, gui in binaries(version):
         path = directory / name
         if path.is_symlink() or not path.is_file():
             raise ReleaseError(f"Missing binary: {name}")
-        verify_binary(path, target, gui, version, commit, run=run)
+        verify_binary(path, target, gui, version, commit, mode, run=run, deployment=deployment)
 
 
 def output_dirs(args, version: str):
     root = Path(LAUNCHER).resolve()
-    dist = Path(args.bin_dir or root / f"dist-{version}").resolve()
-    out = Path(args.out_dir or root / f"release-{version}").resolve()
+    mode = args.mode
+    dist = Path(args.bin_dir or root / f"dist-{mode}-{version}").resolve()
+    out = Path(args.out_dir or root / f"release-{mode}-{version}").resolve()
     protected = [Path(p).resolve() for p in PROTECTED_DIRS] + [root / ".git"]
     if dist.is_relative_to(out) or out.is_relative_to(dist):
         raise ReleaseError("Build and release directories must be separate")
@@ -513,6 +616,16 @@ def cmd_build(args) -> int:
         raise ReleaseError("Reusing binaries or overwriting releases is not permitted")
     if Path(args.compat).resolve() != Path(DEFAULT_COMPAT).resolve():
         raise ReleaseError("Release builds require the committed compatibility manifest")
+    if args.mode == "private":
+        if not args.deploy_env:
+            raise ReleaseError("private builds require an explicit --deploy-env")
+        deploy_path = Path(args.deploy_env).expanduser().resolve()
+        if not deploy_path.is_file():
+            raise ReleaseError("private build deployment configuration does not exist")
+    elif args.deploy_env:
+        raise ReleaseError("public builds do not accept or read deployment configuration; omit --deploy-env")
+    else:
+        deploy_path = None
     commit = require_source(version)
     dist, out = output_dirs(args, version)
     with tempfile.TemporaryDirectory(prefix="ccd-build-") as tmp:
@@ -526,27 +639,34 @@ def cmd_build(args) -> int:
         if key.get("public_key_b64") != embedded:
             raise ReleaseError("签名私钥与 signing.go 内置公钥不匹配")
 
-        # Resolve this input in the original invocation, never in the clone.
-        # Neither the signing key nor the deployment file is copied there.
-        deploy = deploy_ldflags(parse_deploy_env(os.path.abspath(args.deploy_env)))
+        # Public builds never resolve or open a deployment configuration. The
+        # private path is accepted only after an explicit mode and file.
+        deploy_env = parse_deploy_env(str(deploy_path)) if deploy_path is not None else {}
+        if args.mode == "private":
+            validate_private_deployment(deploy_env)
+        deploy = deploy_ldflags(deploy_env)
         stage.mkdir()
         for target, name, gui in binaries(version):
             print(f"[*] go build {name} ({commit})")
-            go_build(root, stage / name, target, gui, version, commit, deploy)
+            go_build(root, stage / name, target, gui, version, commit, args.mode, deploy)
         require_source(version, checkout=root, expected=commit)
-        verify_binaries(stage, version, commit)
+        verify_binaries(stage, version, commit, args.mode,
+                        deployment=deployment_stamps(deploy_env) if args.mode == "private" else None)
         require_source(version, expected=commit)
         sign_stage(args, root, stage, commit, key)
-        verify_for_publish(stage, version)
+        verify_release_dir(stage, read_embedded_public_key(root), version=version,
+                           commit=commit, require_mode=args.mode)
 
         # Expose only a complete self-verified release, never reuse old files.
         output_dirs(args, version)
         dist.mkdir(parents=True, exist_ok=True)
         for _, name, gui in binaries(version):
             shutil.copy2(stage / name, dist / ("CCD-GUI.exe" if gui else name))
+        write_lf(dist / "BUILD_MODE", args.mode + "\n")
         shutil.copytree(stage, out, dirs_exist_ok=True)
-        verify_for_publish(out, version)
-    print(f"[+] 发布目录：{out} ({commit})")
+        verify_release_dir(out, read_embedded_public_key(root), version=version,
+                           commit=commit, require_mode=args.mode)
+    print(f"[+] {args.mode} 发布目录：{out} ({commit})")
     return 0
 
 
@@ -586,6 +706,16 @@ def sign_stage(args, root: Path, out_dir: Path, commit: str, key: dict) -> None:
 
     write_lf(out_dir / "BUILD_COMMIT", commit + "\n")
     staged.append("BUILD_COMMIT")
+    write_lf(out_dir / "BUILD_MODE", args.mode + "\n")
+    staged.append("BUILD_MODE")
+
+    for item in args.package:
+        source = Path(item).resolve()
+        if source.name not in package_names(version) or source.name in staged:
+            raise ReleaseError("Unexpected or duplicate offline package")
+        shutil.copyfile(source, out_dir / source.name)
+        verify_package(out_dir / source.name, args.mode, version, commit)
+        staged.append(source.name)
 
     sums = []
     for name in staged:
@@ -611,7 +741,7 @@ def public_key_pem(pub_b64: str) -> str:
     ).decode("ascii")
 
 
-def verify_release_dir(directory, pub_b64: str, *, version=None, commit=None) -> None:
+def verify_release_dir(directory, pub_b64: str, *, version=None, commit=None, require_mode=None) -> None:
     root = Path(directory).absolute()
     files = set()
     for path in root.iterdir():
@@ -638,6 +768,14 @@ def verify_release_dir(directory, pub_b64: str, *, version=None, commit=None) ->
         raise ReleaseError("Release files differ from SHA256SUMS")
     if commit is not None and "BUILD_COMMIT" not in listed:
         raise ReleaseError("Missing signed BUILD_COMMIT")
+    mode = None
+    if "BUILD_MODE" in listed:
+        mode_data = (root / "BUILD_MODE").read_bytes()
+        if mode_data not in (b"public\n", b"private\n"):
+            raise ReleaseError("Malformed BUILD_MODE")
+        mode = mode_data[:-1].decode("ascii")
+    if require_mode is not None and mode != require_mode:
+        raise ReleaseError(f"Release build mode is {mode or 'missing'}, expected {require_mode}")
     if version is None:
         versions = {m[1] for name in listed
                     if (m := re.fullmatch(rf"ccd-({VERSION_RE})-windows-amd64\.exe", name))}
@@ -649,13 +787,24 @@ def verify_release_dir(directory, pub_b64: str, *, version=None, commit=None) ->
     # signed commit. This compatibility path is never used for publication.
     if "BUILD_COMMIT" in listed or tuple(map(int, version.split("."))) > (1, 6, 2):
         required.add("BUILD_COMMIT")
+    if mode is not None or require_mode is not None:
+        required.add("BUILD_MODE")
     if version != "1.6.0" or "BUILD_COMMIT" in required:
         required.add(f"ccd-first-upgrade-{version}.sh")
+    packages = set(listed) & package_names(version)
+    required.update(packages)
     if set(listed) != required:
         raise ReleaseError(f"Incorrect asset set for v{version}: {sorted(set(listed) ^ required)}")
     for name, digest in listed.items():
         if sha256_file(root / name) != digest:
             raise ReleaseError(f"{name}: SHA256 mismatch")
+        if mode == "public" and name not in packages and name not in {n for _, n, _ in binaries(version)}:
+            verify_public_text((root / name).read_bytes(), name)
+    for name in packages:
+        if mode is None:
+            raise ReleaseError("Offline package requires a signed build mode")
+        provenance = (root / "BUILD_COMMIT").read_text(encoding="ascii").strip()
+        verify_package(root / name, mode, version, provenance)
     if "BUILD_COMMIT" in listed:
         data = (root / "BUILD_COMMIT").read_bytes()
         if not re.fullmatch(COMMIT_RE + "\n", data.decode("ascii")):
@@ -665,7 +814,7 @@ def verify_release_dir(directory, pub_b64: str, *, version=None, commit=None) ->
             raise ReleaseError("Signed BUILD_COMMIT does not match HEAD")
         # Offline verification can be given an arbitrary public key. Never
         # execute a downloaded artifact in that mode.
-        verify_binaries(root, version, provenance, run=commit is not None)
+        verify_binaries(root, version, provenance, mode, run=commit is not None)
     print(f"[+] 签名与 {len(listed)} 个摘要全部校验通过")
 
 
@@ -673,7 +822,8 @@ def verify_for_publish(directory, version: str) -> str:
     """Return the verified full HEAD, or raise ReleaseError before any publishing."""
     try:
         commit = require_source(version)
-        verify_release_dir(directory, read_embedded_public_key(), version=version, commit=commit)
+        verify_release_dir(directory, read_embedded_public_key(), version=version,
+                           commit=commit, require_mode="public")
         return require_source(version, expected=commit)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, struct.error,
             subprocess.SubprocessError) as exc:
@@ -696,10 +846,15 @@ def parse_args(argv=None):
 
     b = sub.add_parser("build", help="构建并签名一个发布")
     b.add_argument("--version", required=True)
+    b.add_argument("--package", action="append", default=[],
+                   help="Final offline archive to verify, sign and publish (repeatable)")
+    b.add_argument("--mode", choices=("public", "private"), default="public",
+                   help="构建模式；私有模式还必须显式指定 --deploy-env")
     b.add_argument("--bin-dir", default="")
     b.add_argument("--out-dir", default="")
     b.add_argument("--key-file", default=DEFAULT_KEY)
-    b.add_argument("--deploy-env", default=os.path.join(LAUNCHER, "packaging", "deploy.local.env"))
+    b.add_argument("--deploy-env", default=None,
+                   help="仅 --mode private 使用的部署配置文件；public 模式不接受此参数")
     b.add_argument("--compat", default=DEFAULT_COMPAT)
     b.add_argument("--gitee-repo", default=DEFAULT_GITEE_REPO,
                    help="Gitee owner/repo embedded in the first-upgrade script")

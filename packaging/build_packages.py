@@ -26,6 +26,7 @@ The script refuses to build rather than guess:
 import argparse
 import hashlib
 import os
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
@@ -33,6 +34,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import release
 
 LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(LAUNCHER)
@@ -80,6 +82,21 @@ PINNED_OFFICIAL = {
                         "976f8dbdb6a4b8d5ff407ffba2ab731c021d1ab6068246e222e3dff00a82ffe2"),
         "linux_gui_deb": ("CC-Desk-Tunnel-0.3.25-linux-amd64.deb",
                           "095f3d2eac5fe90c7891760957aee34800aaead94b1abbbd104c44565445e755"),
+    },
+    # v0.3.33 — official release.json, protocol 38. These hashes identify the
+    # official CLI/GUI installers; a package build still verifies each file
+    # before it is copied into a new, versioned output directory.
+    "0.3.33": {
+        "windows_cli": ("ccdt-0.3.33-windows-x64.zip",
+                        "670ed1f60b84f9f35ca461c1f2d277d6ead6ca0e90296072819e19b49cdccbc9"),
+        "windows_gui": ("CC-Desk-Tunnel-Setup-0.3.33-x64.exe",
+                        "524a4de06a05392619167ca90b8ca0b84527cd4d94e11df7470f6740e9395609"),
+        "linux_amd64": ("ccdt-0.3.33-linux-x64.tar.gz",
+                        "56609d63b23abc8344f5b696e355bab3ec22bf4b6ebd1df2d4d64c202703af3b"),
+        "linux_arm64": ("ccdt-0.3.33-linux-arm64.tar.gz",
+                        "e6aede31d1ee968d82191666d2c538c09ebc26fa98da31b5ef9ab716da17f227"),
+        "linux_gui_deb": ("CC-Desk-Tunnel-0.3.33-linux-amd64.deb",
+                          "68bcf414c2998bed9f34b71b9b8a2f5d4fb8997d3b4f407111c5d9613838d879"),
     },
 }
 
@@ -161,13 +178,15 @@ def find_official(name: str, want_sha: str) -> str:
 # ---------- launcher binaries ----------
 
 def go_build(out_path: str, pkg: str, goos: str, goarch: str, ldflags: str = "") -> None:
-    env = dict(os.environ, GOOS=goos, GOARCH=goarch, CGO_ENABLED="0")
+    env = dict(release.tool_env(), GOOS=goos, GOARCH=goarch)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    cmd = ["go", "build", "-trimpath", "-buildvcs=false"]
+    cmd = ["go", "build", "-trimpath", "-buildvcs=true"]
     if ldflags:
         cmd += ["-ldflags", ldflags]
     cmd += ["-o", out_path, pkg]
-    subprocess.run(cmd, cwd=LAUNCHER, env=env, check=True)
+    result = subprocess.run(cmd, cwd=LAUNCHER, env=env, capture_output=True)
+    if result.returncode:
+        raise BuildError(f"go build failed for {os.path.basename(out_path)} (exit {result.returncode})")
 
 
 def read_deploy_ldflags(path: str) -> str:
@@ -208,12 +227,14 @@ def read_deploy_ldflags(path: str) -> str:
     return " ".join(parts)
 
 
-def build_binaries(bin_dir: str, version: str, deploy_ldflags: str = "") -> None:
-    go_build(os.path.join(bin_dir, "CCD.exe"), ".", "windows", "amd64", deploy_ldflags)
+def build_binaries(bin_dir: str, version: str, mode: str, deploy_ldflags: str = "") -> None:
+    mode_flag = f"-X main.buildMode={mode} -X main.buildCommit={release.commit_at(LAUNCHER, 'HEAD')}"
+    cli_flags = " ".join(filter(None, (mode_flag, deploy_ldflags)))
+    go_build(os.path.join(bin_dir, "CCD.exe"), ".", "windows", "amd64", cli_flags)
     go_build(os.path.join(bin_dir, "CCD-GUI.exe"), "./cmd/ccdgui", "windows", "amd64",
-             f"-X main.buildVersion={version}")
-    go_build(os.path.join(bin_dir, "ccd-linux-amd64"), ".", "linux", "amd64", deploy_ldflags)
-    go_build(os.path.join(bin_dir, "ccd-linux-arm64"), ".", "linux", "arm64", deploy_ldflags)
+             f"-X main.buildVersion={version} {mode_flag}")
+    go_build(os.path.join(bin_dir, "ccd-linux-amd64"), ".", "linux", "amd64", cli_flags)
+    go_build(os.path.join(bin_dir, "ccd-linux-arm64"), ".", "linux", "arm64", cli_flags)
 
 
 def verify_binary_version(path: str, version: str, runnable: bool) -> None:
@@ -238,6 +259,152 @@ def verify_binaries(bin_dir: str, version: str) -> None:
     verify_binary_version(os.path.join(bin_dir, "CCD-GUI.exe"), version, False)
     verify_binary_version(os.path.join(bin_dir, "ccd-linux-amd64"), version, False)
     verify_binary_version(os.path.join(bin_dir, "ccd-linux-arm64"), version, False)
+
+
+def verify_binary_mode(path: str, target: str, mode: str) -> None:
+    try:
+        release.verify_stamps(Path(path), target, {"main.buildMode": mode})
+        if mode == "public":
+            release.verify_present_stamps(Path(path), target, release.DEPLOY_DEFAULTS)
+    except release.ReleaseError as exc:
+        raise BuildError(f"{os.path.basename(path)} does not match the {mode} build profile: {exc}") from exc
+
+
+def verify_package_attachment(path: str, mode: str, version=None, commit=None) -> None:
+    """Inspect launchers inside the exact archive that will be delivered."""
+    if path.lower().endswith(".zip"):
+        with zipfile.ZipFile(path) as archive:
+            for name, target in (("bin/CCD.exe", "windows/amd64"),
+                                 ("bin/CCD-GUI.exe", "windows/amd64")):
+                matches = [item for item in archive.namelist() if item.endswith("/" + name)]
+                if len(matches) != 1:
+                    raise BuildError(f"{os.path.basename(path)} has an ambiguous {name}")
+                with tempfile.TemporaryDirectory(prefix="ccd-package-gate-") as tmp:
+                    extracted = os.path.join(tmp, os.path.basename(name))
+                    with archive.open(matches[0]) as src, open(extracted, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    verify_binary_mode(extracted, target, mode)
+    else:
+        with tarfile.open(path, "r:gz") as archive:
+            for name, target in (("bin/ccd", "linux/amd64" if "amd64" in path else "linux/arm64"),):
+                matches = [item for item in archive.getmembers() if item.name.endswith("/" + name)]
+                if len(matches) != 1:
+                    raise BuildError(f"{os.path.basename(path)} has an ambiguous {name}")
+                member = archive.extractfile(matches[0])
+                if member is None:
+                    raise BuildError(f"{os.path.basename(path)} is missing {name}")
+                with tempfile.TemporaryDirectory(prefix="ccd-package-gate-") as tmp:
+                    extracted = os.path.join(tmp, "ccd")
+                    with open(extracted, "wb") as dst:
+                        shutil.copyfileobj(member, dst)
+                    verify_binary_mode(extracted, target, mode)
+    verify_package_contents(path, mode, version, commit)
+
+
+def verify_package_contents(path: str, mode: str, expected_version=None, commit=None) -> None:
+    # Check every file from the actual delivery archive; never extract links.
+    with tempfile.TemporaryDirectory(prefix="ccd-package-contents-") as tmp:
+        dest = Path(tmp)
+        seen, roots = set(), set()
+        total = 0
+
+        def copy(name, size, regular, directory, stream):
+            nonlocal total
+            parts = PurePosixPath(name).parts
+            if (not parts or name.startswith("/") or "\\" in name or
+                    str(PurePosixPath(name)) != name.rstrip("/") or
+                    any(p in (".", "..") or ":" in p for p in parts) or name in seen):
+                raise BuildError("Unsafe or duplicate package member")
+            seen.add(name)
+            roots.add(parts[0])
+            if directory:
+                return
+            total += size
+            if not regular or len(parts) < 2 or len(seen) > 100 or size > 512 << 20 or total > 2 << 30:
+                raise BuildError("Unsupported package member or size")
+            target = dest.joinpath(*parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with stream() as src, target.open("wb") as out:
+                shutil.copyfileobj(src, out)
+
+        if path.lower().endswith(".zip"):
+            with zipfile.ZipFile(path) as archive:
+                for item in archive.infolist():
+                    kind = (item.external_attr >> 16) & 0o170000
+                    copy(item.filename, item.file_size, kind in (0, 0o100000), item.is_dir(),
+                         lambda item=item: archive.open(item))
+        else:
+            with tarfile.open(path, "r:gz") as archive:
+                for item in archive.getmembers():
+                    copy(item.name, item.size, item.isfile(), item.isdir(),
+                         lambda item=item: archive.extractfile(item))
+        if len(roots) != 1:
+            raise BuildError("Package must have exactly one root")
+        root = dest / roots.pop()
+        assert_manifest_complete(str(root))
+        assert_no_secrets(str(root))
+        env = release.parse_deploy_env(str(root / "package.env"))
+        official = PINNED_OFFICIAL.get(env.get("OFFICIAL_VERSION"))
+        version = env.get("LAUNCHER_VERSION", "")
+        if not official or not re.fullmatch(release.VERSION_RE, version):
+            raise BuildError("Invalid package version metadata")
+        if expected_version is not None and version != expected_version:
+            raise BuildError("Package launcher version differs from release")
+        windows = path.lower().endswith(".zip")
+        arch = "amd64" if "amd64" in os.path.basename(path) else "arm64"
+        keys = ("windows_cli", "windows_gui") if windows else (("linux_amd64", "linux_gui_deb") if arch == "amd64" else ("linux_arm64",))
+        cli_name, cli_hash = official[keys[0]]
+        expected_env = {"LAUNCHER_VERSION": version, "OFFICIAL_VERSION": env["OFFICIAL_VERSION"],
+                        "CCDT_ARCHIVE": cli_name, "CCDT_SHA256": cli_hash}
+        if windows:
+            expected_env.update(GUI_SETUP=official["windows_gui"][0],
+                                GUI_SETUP_SHA256=official["windows_gui"][1])
+        else:
+            expected_env.update(PKG_ARCH=arch, GUI_DEB=official["linux_gui_deb"][0] if arch == "amd64" else "",
+                                GUI_DEB_SHA256=official["linux_gui_deb"][1] if arch == "amd64" else "")
+        if env != expected_env:
+            raise BuildError("Package environment differs from pinned public metadata")
+        expected = {"SHA256SUMS", "package.env", "README.txt", "docs/安装与使用说明.html"}
+        source_files = {"docs/安装与使用说明.html": "docs/安装与使用说明.html"}
+        if windows:
+            expected.update({"bin/CCD.exe", "bin/CCD-GUI.exe", "assets/ccd.ico"})
+            source_files["assets/ccd.ico"] = "assets/ccd.ico"
+            for name in ("install.ps1", "install.cmd", "uninstall.ps1", "uninstall.cmd"):
+                source_files[name] = "packaging/windows/" + name
+            expected_root = f"CCD-Client-{version}-windows-x64"
+        else:
+            expected.update({"bin/ccd", "assets/cc-desk-tunnel.png"})
+            source_files["assets/cc-desk-tunnel.png"] = "assets/cc-desk-tunnel.png"
+            for name in ("install.sh", "uninstall.sh"):
+                source_files[name] = "packaging/ubuntu/" + name
+            expected_root = f"ccd-client-{version}-ubuntu-{arch}" + ("-cli" if arch == "arm64" else "")
+        expected.update(source_files)
+        for key in keys:
+            name, digest = official[key]
+            expected.add("official/" + name)
+            if sha256_file(root / "official" / name) != digest:
+                raise BuildError("Packaged official artifact differs from pinned digest")
+        actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+        if root.name != expected_root or actual != expected:
+            raise BuildError("Package contents differ from the allowed delivery layout")
+        launchers = (("bin/CCD.exe", "windows/amd64", False),
+                     ("bin/CCD-GUI.exe", "windows/amd64", True)) if windows else (
+                     ("bin/ccd", "linux/" + arch, False),)
+        for name, target, gui in launchers:
+            if commit is not None:
+                release.verify_binary(root / name, target, gui, version, commit, mode, run=False)
+            else:
+                release.verify_stamps(root / name, target,
+                                      {"main.buildVersion" if gui else "main.appVersion": version})
+        for name, source in source_files.items():
+            got = (root / name).read_bytes().removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n")
+            wanted = (Path(LAUNCHER) / source).read_bytes().removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n")
+            if got != wanted:
+                raise BuildError("Packaged installer, documentation or asset differs from source")
+        if mode == "public":
+            for name in actual - {"bin/CCD.exe", "bin/CCD-GUI.exe", "bin/ccd"}:
+                if not name.startswith(("official/", "assets/")):
+                    release.verify_public_text((root / name).read_bytes(), name)
 
 
 # ---------- package helpers ----------
@@ -513,6 +680,8 @@ def build_ubuntu_tarball(stage_root: str, out_dir: str, bin_dir: str, launcher_v
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="构建 CCD 客户端离线安装包")
+    p.add_argument("--mode", choices=("public", "private"), default="public",
+                   help="Build mode; private requires --deploy-env")
     p.add_argument("--launcher-version", required=True,
                    help="本次发布的启动器版本，例如 1.5.1；必须与 main.go 的 appVersion 一致")
     p.add_argument("--official-version", default=None,
@@ -520,13 +689,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--bin-dir", default=None,
                    help="启动器二进制输出目录（默认 launcher/dist-<launcher-version>）")
     p.add_argument("--out-dir", default=None,
-                   help="安装包输出目录（默认 <repo>/packages-<launcher-version>）")
+                   help="安装包输出目录（默认 <repo>/packages-<mode>-<launcher-version>）")
     p.add_argument("--skip-build", action="store_true",
                    help="不重新编译，直接使用 --bin-dir 中已有的二进制（仍会校验版本）")
     p.add_argument("--allow-existing-out", action="store_true",
                    help="允许输出目录已存在且非空（默认拒绝，避免覆盖已有发布产物）")
-    p.add_argument("--deploy-env", default=os.path.join(LAUNCHER, "packaging", "deploy.local.env"),
-                   help="部署默认值文件（不随仓库分发；缺省则构建公开版本）")
+    p.add_argument("--deploy-env", default=None,
+                   help="仅 private 模式接受，必须显式提供")
     return p.parse_args()
 
 
@@ -535,6 +704,20 @@ def main() -> int:
     launcher_ver = args.launcher_version.strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+", launcher_ver):
         raise BuildError(f"--launcher-version 必须是 x.y.z：{launcher_ver!r}")
+
+    if args.mode == "private":
+        if not args.deploy_env:
+            raise BuildError("private builds require an explicit --deploy-env")
+        deploy_path = os.path.abspath(args.deploy_env)
+        if not os.path.isfile(deploy_path):
+            raise BuildError("private build deployment configuration does not exist")
+    elif args.deploy_env:
+        raise BuildError("public builds do not accept or read deployment configuration; omit --deploy-env")
+    else:
+        deploy_path = None
+    deployment = release.parse_deploy_env(deploy_path) if deploy_path else {}
+    if deploy_path:
+        release.validate_private_deployment(deployment)
 
     src_ver = read_source_constant("appVersion")
     if src_ver != launcher_ver:
@@ -548,30 +731,49 @@ def main() -> int:
         )
     official = PINNED_OFFICIAL[official_ver]
 
-    bin_dir = os.path.abspath(args.bin_dir or os.path.join(LAUNCHER, f"dist-{launcher_ver}"))
-    out_dir = os.path.abspath(args.out_dir or os.path.join(REPO, f"packages-{launcher_ver}"))
-    for protected in PROTECTED_DIRS:
-        if os.path.normcase(bin_dir) == os.path.normcase(os.path.abspath(protected)):
-            raise BuildError(f"拒绝写入生产在用目录：{protected}")
-        if os.path.normcase(out_dir) == os.path.normcase(os.path.abspath(protected)):
+    bin_dir = os.path.abspath(args.bin_dir or os.path.join(LAUNCHER, f"dist-{args.mode}-{launcher_ver}"))
+    out_dir = os.path.abspath(args.out_dir or os.path.join(REPO, f"packages-{args.mode}-{launcher_ver}"))
+    bin_path, out_path = Path(bin_dir).resolve(), Path(out_dir).resolve()
+    if bin_path.is_relative_to(out_path) or out_path.is_relative_to(bin_path):
+        raise BuildError("binary and package output directories must be separate")
+    for protected in [*PROTECTED_DIRS, os.path.join(LAUNCHER, ".git")]:
+        if any(path.is_relative_to(Path(protected).resolve()) for path in (bin_path, out_path)):
             raise BuildError(f"拒绝写入生产在用目录：{protected}")
 
     if os.path.isdir(out_dir) and os.listdir(out_dir) and not args.allow_existing_out:
         raise BuildError(f"输出目录已存在且非空：{out_dir}（如确需覆盖请加 --allow-existing-out）")
+
+    for directory, label in ((bin_dir, "binary"), (out_dir, "package")):
+        if os.path.isdir(directory) and os.listdir(directory):
+            marker = os.path.join(directory, "BUILD_MODE")
+            try:
+                with open(marker, encoding="ascii") as f:
+                    existing_mode = f.read().strip()
+            except OSError as exc:
+                raise BuildError(f"existing {label} output has no build-mode marker") from exc
+            if existing_mode != args.mode:
+                raise BuildError(f"refusing to mix {existing_mode} and {args.mode} {label} outputs")
 
     assert_wrapper_targets_launcher()
 
     if args.skip_build:
         print(f"[*] 复用已有二进制：{bin_dir}")
     else:
-        deploy_ldflags = read_deploy_ldflags(os.path.abspath(args.deploy_env))
-        if deploy_ldflags:
+        deploy_ldflags = release.deploy_ldflags(deployment) if deploy_path else ""
+        if args.mode == "private":
             print(f"[*] 注入部署默认值：{args.deploy_env}")
         else:
             print("[i] 未注入部署默认值：本次为公开构建")
         print(f"[*] 编译启动器 {launcher_ver} -> {bin_dir}")
-        build_binaries(bin_dir, launcher_ver, deploy_ldflags)
+        build_binaries(bin_dir, launcher_ver, args.mode, deploy_ldflags)
+        write_lf(os.path.join(bin_dir, "BUILD_MODE"), args.mode + "\n")
     verify_binaries(bin_dir, launcher_ver)
+    for name, target in (("CCD.exe", "windows/amd64"), ("CCD-GUI.exe", "windows/amd64"),
+                         ("ccd-linux-amd64", "linux/amd64"), ("ccd-linux-arm64", "linux/arm64")):
+        verify_binary_mode(os.path.join(bin_dir, name), target, args.mode)
+        if args.mode == "private" and name != "CCD-GUI.exe":
+            release.verify_present_stamps(Path(bin_dir) / name, target,
+                                          release.deployment_stamps(deployment))
 
     os.makedirs(out_dir, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ccd-pkg-stage-") as stage:
@@ -585,6 +787,9 @@ def main() -> int:
     docs_dst = os.path.join(out_dir, "安装与使用说明.html")
     copy_file(docs_src, docs_dst)
 
+    for attachment in deliverables:
+        verify_package_attachment(attachment, args.mode)
+
     sums_lines = []
     for p in deliverables + [docs_dst]:
         fn = os.path.basename(p)
@@ -592,6 +797,7 @@ def main() -> int:
         sums_lines.append(f"{h}  {fn}")
         print(f"[+] {fn} ({os.path.getsize(p)} bytes) sha256={h}")
     write_lf(os.path.join(out_dir, "SHA256SUMS"), "\n".join(sums_lines) + "\n")
+    write_lf(os.path.join(out_dir, "BUILD_MODE"), args.mode + "\n")
 
     print(f"[+] 完成：{out_dir}")
     return 0
@@ -600,6 +806,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except BuildError as e:
+    except (BuildError, release.ReleaseError, OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as e:
         print(f"[!] {e}", file=sys.stderr)
         sys.exit(1)

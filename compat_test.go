@@ -24,7 +24,7 @@ func TestEmbeddedManifestIsValidAndCoversTheDeployment(t *testing.T) {
 	if m.ManifestVersion < 1 {
 		t.Fatal("the built-in manifest needs a version")
 	}
-	for _, proto := range []int{30, 32, 33, 34, 35, 36} {
+	for _, proto := range []int{30, 32, 33, 34, 35, 36, 37, 38} {
 		if _, _, err := selectClientForProtocol(m, proto); err != nil && !strings.Contains(err.Error(), "not tested") && !strings.Contains(err.Error(), "not approved") {
 			t.Fatalf("protocol %d should be known: %v", proto, err)
 		}
@@ -49,6 +49,33 @@ func TestEmbeddedManifestIsValidAndCoversTheDeployment(t *testing.T) {
 	if _, ok := c27.assetFor("linux", "arm64"); !ok {
 		t.Fatal("0.3.27 needs the linux/arm64 artifact")
 	}
+	c33, ok := m.client("0.3.33")
+	if !ok || c33.Protocol != 38 || c33.Tested || c33.Approved {
+		t.Fatalf("0.3.33 must be recognized as protocol 38 without enabling installation: %+v", c33)
+	}
+	if _, ok := c33.assetFor("windows", "amd64"); !ok {
+		t.Fatal("0.3.33 needs a pinned Windows CLI artifact")
+	}
+	if _, ok := c33.assetFor("linux", "arm64"); !ok {
+		t.Fatal("0.3.33 needs a pinned Linux ARM64 CLI artifact")
+	}
+	for _, version := range []string{"0.3.31", "0.3.32"} {
+		c, ok := m.client(version)
+		if !ok || !c.RecognitionOnly || c.Tested || c.Approved || len(c.Assets) != 0 {
+			t.Fatalf("%s must be a recognition-only protocol record: %+v", version, c)
+		}
+	}
+	if defaultVer != "0.3.33" {
+		t.Fatalf("fresh-device bootstrap should select 0.3.33, got %s", defaultVer)
+	}
+	for _, asset := range c33.Assets {
+		if asset.Kind == "gui" || asset.Kind == "server" {
+			continue
+		}
+		if pinnedOfficialChecksums[asset.Name] != asset.SHA256 {
+			t.Fatalf("offline checksum differs from signed-manifest checksum for %s", asset.Name)
+		}
+	}
 }
 
 func TestSelectClientForProtocol(t *testing.T) {
@@ -70,6 +97,14 @@ func TestSelectClientForProtocol(t *testing.T) {
 	}
 	if c.Version != "0.3.27" || !strings.Contains(err.Error(), "not tested") {
 		t.Fatalf("the untested candidate should be named: %+v %v", c, err)
+	}
+	c, usable, err = selectClientForProtocol(m, 38)
+	if err == nil || usable || c.Version != "0.3.33" || !strings.Contains(err.Error(), "not tested") {
+		t.Fatalf("protocol 38 must be recognized but remain unapproved: %+v usable=%v err=%v", c, usable, err)
+	}
+	c, usable, err = selectClientForProtocol(m, 37)
+	if err == nil || usable || c.Version != "0.3.31" {
+		t.Fatalf("protocol 37 must be recognized but remain unapproved: %+v usable=%v err=%v", c, usable, err)
 	}
 	if _, _, err := selectClientForProtocol(m, 99); err == nil {
 		t.Fatal("an unknown protocol must be refused, not guessed")
@@ -149,7 +184,7 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 4 {
+	if note == "" || got.ManifestVersion != 5 {
 		t.Fatalf("a tampered cache must fall back to the built-in manifest: v%d note=%q", got.ManifestVersion, note)
 	}
 
@@ -162,7 +197,7 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 4 {
+	if note == "" || got.ManifestVersion != 5 {
 		t.Fatalf("a foreign signature must be refused: v%d note=%q", got.ManifestVersion, note)
 	}
 }
@@ -183,7 +218,7 @@ func TestLoadCompatIgnoresAnOlderCachedManifest(t *testing.T) {
 	if err := os.WriteFile(statePath(compatCacheSigName), signBytes(priv, body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := loadCompat(); got.ManifestVersion != 4 {
+	if got, _ := loadCompat(); got.ManifestVersion != 5 {
 		t.Fatalf("got v%d", got.ManifestVersion)
 	}
 	if p, ok := clientProtocol("0.3.30"); !ok || p != 36 {
@@ -195,7 +230,7 @@ func TestRefreshCompatVerifiesSignatureExpiryAndRollback(t *testing.T) {
 	testHome(t)
 	priv := newTestSigner(t)
 	m, _ := embeddedCompat()
-	m.ManifestVersion = 5
+	m.ManifestVersion = 6
 	body, _ := json.Marshal(m)
 	f := newFakeGiteeRelease(t, "v9.9.9", map[string][]byte{
 		compatCacheName:    body,
@@ -207,7 +242,7 @@ func TestRefreshCompatVerifiesSignatureExpiryAndRollback(t *testing.T) {
 	if err != nil || note != "" {
 		t.Fatalf("refresh failed: %v %s", err, note)
 	}
-	if got.ManifestVersion != 5 {
+	if got.ManifestVersion != 6 {
 		t.Fatalf("got v%d", got.ManifestVersion)
 	}
 	if _, err := os.Stat(compatCachePath()); err != nil {
@@ -486,6 +521,14 @@ func TestClientProtocolUsesTheManifest(t *testing.T) {
 	}
 	if p, ok := clientProtocol("0.3.25"); !ok || p != 32 {
 		t.Fatalf("0.3.25 must speak 32, got %d ok=%v", p, ok)
+	}
+	for _, v := range []struct {
+		version  string
+		protocol int
+	}{{"0.3.31", 37}, {"0.3.32", 38}, {"0.3.33", 38}} {
+		if p, ok := clientProtocol(v.version); !ok || p != v.protocol {
+			t.Fatalf("%s must speak %d, got %d ok=%v", v.version, v.protocol, p, ok)
+		}
 	}
 	if _, ok := clientProtocol("0.1.0"); ok {
 		t.Fatal("an unknown release must not be guessed")
