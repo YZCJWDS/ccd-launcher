@@ -81,6 +81,22 @@ func observedServer(cfg *Config, protocol int, m *compatManifest) string {
 }
 
 func permitted(c compatClient) error {
+	if state, err := loadProtocolTrustState(); err != nil {
+		return errors.New("protocol revocation state is unreadable")
+	} else if reason, revoked := state.Revoked[c.Version]; revoked {
+		return fmt.Errorf("official %s is revoked: %s", c.Version, reason)
+	} else if state.MaxSequence != 0 {
+		resolved := protocolStore().Resolve(c.Version)
+		if !resolved.Known || resolved.Revoked || resolved.Protocol != c.Protocol {
+			return fmt.Errorf("official %s has no currently usable trusted mapping: %s", c.Version, resolved.Reason)
+		}
+	}
+	if c.Revoked {
+		if c.RevocationReason != "" {
+			return fmt.Errorf("official %s is revoked: %s", c.Version, c.RevocationReason)
+		}
+		return fmt.Errorf("official %s is revoked", c.Version)
+	}
 	if !c.Approved || !c.Tested {
 		return fmt.Errorf("official %s is %s", c.Version, approvalState(c))
 	}
@@ -297,6 +313,9 @@ func coordinate(cfg *Config, o *options) error {
 	}
 	if m == nil {
 		return errors.New("no usable manifest")
+	}
+	if _, _, err = protocolStore().Load(); err != nil {
+		return err
 	}
 	if err = validateCompat(m); err != nil {
 		return err

@@ -110,3 +110,12 @@ func TestDedupeByBlob(t *testing.T) {
 	}
 	t.Fatal("dedupe by blob did not detect duplicate")
 }
+
+func TestProtocolResolverUsesSharedExactMapping(t *testing.T) {
+	if p, ok := resolveProtocolForVersion("0.3.33"); !ok || p != 38 {
+		t.Fatalf("shared protocol resolver drifted: %d %t", p, ok)
+	}
+	if p, ok := resolveProtocolForVersion("0.3.34"); ok || p != 0 {
+		t.Fatalf("unknown protocol was guessed: %d %t", p, ok)
+	}
+}

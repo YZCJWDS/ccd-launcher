@@ -103,21 +103,20 @@ func TestUnknownProtocolFailsClosed(t *testing.T) {
 }
 
 func TestUnknownProtocolRefreshFromGitHub(t *testing.T) {
-	for _, failure := range []string{"api", "asset", "stale"} {
+	for _, failure := range []string{"api", "asset", "stale", "conflict"} {
 		t.Run(failure, func(t *testing.T) {
 			testHome(t)
 			captureOutput(t)
 			priv := newTestSigner(t)
 			m, _ := embeddedCompat()
-			m.ManifestVersion++
-			old, _ := json.Marshal(m)
-			next := m.Clients[5]
-			next.Version = "0.3.34"
-			next.ReleaseTag = "v0.3.34"
-			next.Protocol = 39
-			m.Clients = append(m.Clients, next)
-			m.ManifestVersion++
-			data, _ := json.Marshal(m)
+			old := makeTestCompatBundle(t, priv, m)
+			m.Sequence++
+			addUnapprovedClient(m, "0.3.34", 38)
+			data := makeTestCompatBundle(t, priv, m)
+			conflictManifest := *m
+			conflictManifest.Clients = append([]compatClient(nil), m.Clients...)
+			conflictManifest.Clients[len(conflictManifest.Clients)-1].Notes = "same sequence mirror conflict"
+			conflictBundle := makeTestCompatBundle(t, priv, &conflictManifest)
 			var ghCalls atomic.Int32
 			var server *httptest.Server
 			server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,28 +124,31 @@ func TestUnknownProtocolRefreshFromGitHub(t *testing.T) {
 				if !gitee {
 					ghCalls.Add(1)
 				}
-				if gitee && (failure == "api" || (failure == "asset" && strings.HasSuffix(r.URL.Path, ".ed25519"))) {
+				if gitee && (failure == "api" || (failure == "asset" && strings.HasSuffix(r.URL.Path, "compat.bundle"))) {
 					http.Error(w, "unavailable", 503)
 					return
 				}
 				body := data
+				tag := "compat-8"
 				prefix := "/github/"
 				if gitee {
 					prefix = "/gitee/"
 					if failure == "stale" {
 						body = old
+						tag = "compat-7"
+					}
+					if failure == "conflict" {
+						body = conflictBundle
 					}
 				}
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/releases"):
 					assets := []ghAsset{}
-					for _, name := range []string{compatCacheName, compatCacheSigName} {
+					for _, name := range []string{compatBundleName} {
 						assets = append(assets, ghAsset{Name: name, BrowserDownloadURL: server.URL + prefix + name})
 					}
-					_ = json.NewEncoder(w).Encode([]ghRelease{{TagName: "compat-2026.12.15", Assets: assets}})
-				case strings.HasSuffix(r.URL.Path, ".ed25519"):
-					w.Write(signBytes(priv, body))
-				case strings.HasSuffix(r.URL.Path, ".json"):
+					_ = json.NewEncoder(w).Encode([]ghRelease{{TagName: tag, Assets: assets}})
+				case strings.HasSuffix(r.URL.Path, "compat.bundle"):
 					w.Write(body)
 				default:
 					http.NotFound(w, r)
@@ -159,13 +161,20 @@ func TestUnknownProtocolRefreshFromGitHub(t *testing.T) {
 			downloadHostAllowedFunc = func(host string) bool { return host == "127.0.0.1" }
 			cfg := updateCfg()
 			cfg.GiteeRepo = cfg.LauncherRepo
-			if checkProtocol(cfg, protocolHandle(39), "0.3.34", nil) != protoEqual || ghCalls.Load() != 3 {
+			verdict := checkProtocol(cfg, protocolHandle(38), "0.3.34", nil)
+			if failure == "conflict" {
+				if verdict != protoUnknown || ghCalls.Load() != 2 {
+					t.Fatal("same sequence, different mirror content must be rejected")
+				}
+				return
+			}
+			if verdict != protoEqual || ghCalls.Load() != 2 {
 				t.Fatal("signed fallback not used")
 			}
-			if got, note := loadCompat(); got.ManifestVersion != 7 || note != "" {
-				t.Fatalf("wrong cache: %d %s", got.ManifestVersion, note)
+			if got, note := loadCompat(); got.Sequence != 8 || note != "" {
+				t.Fatalf("wrong cache: %d %s", got.Sequence, note)
 			}
-			if checkProtocol(cfg, protocolHandle(39), "0.3.34", nil) != protoEqual || ghCalls.Load() != 3 {
+			if checkProtocol(cfg, protocolHandle(38), "0.3.34", nil) != protoEqual || ghCalls.Load() != 2 {
 				t.Fatal("cache not reused")
 			}
 		})

@@ -51,7 +51,7 @@ def verify_local(directory: Path, version: str) -> SignedSet:
 
     names = [pattern.format(ver=version) for _, pattern in release.ARTIFACTS]
     names += [release.GUI_ARTIFACT.format(ver=version), f"ccd-first-upgrade-{version}.sh",
-              "BUILD_COMMIT", "BUILD_MODE", "compat.json", "compat.json.ed25519",
+              "BUILD_COMMIT", "BUILD_MODE", "compat.json", "compat.json.ed25519", "compat.bundle",
               "SHA256SUMS", "SHA256SUMS.ed25519"]
     names += sorted(set(os.listdir(directory)) & release.package_names(version))
     if set(os.listdir(directory)) != set(names):

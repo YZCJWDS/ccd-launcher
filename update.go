@@ -694,6 +694,13 @@ func runRollback(cfg *Config, log *Logger) int {
 		outf("[!] the rollback copy is newer (%s) than the running launcher (%s) — that is an upgrade, use `ccd update`\n", prevVer, appVersion)
 		return 1
 	}
+	if boundary, valid := compareVersions(prevVer, "1.7.0"); valid && boundary < 0 {
+		if _, stateErr := os.Stat(protocolTrustStatePath()); !errors.Is(stateErr, os.ErrNotExist) {
+			outln("[!] SECURITY BOUNDARY: the previous launcher cannot enforce v1.7 signed revocations or clock quarantine.")
+			outln("    Trust files are preserved, but protection is absent while running the older launcher.")
+			outln("    Do not run revoked clients with it; return to v1.7 or newer to enforce the saved trust state.")
+		}
+	}
 	outf("[*] rolling launcher back %s -> %s\n", appVersion, prevVer)
 	if err := updateAllowed(cfg); err != nil {
 		outf("[!] %v\n", err)

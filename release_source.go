@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -190,15 +191,23 @@ func latestCompatRelease(ctx context.Context, src releaseSource) (*ghRelease, er
 		return nil, err
 	}
 	var best *ghRelease
+	var bestSequence uint64
 	for i := range list {
 		r := &list[i]
 		if r.Draft || r.Prerelease || !strings.HasPrefix(r.TagName, "compat-") {
 			continue
 		}
-		if best == nil || r.TagName > best.TagName {
+		seq, err := strconv.ParseUint(strings.TrimPrefix(r.TagName, "compat-"), 10, 64)
+		if err != nil || seq == 0 {
+			continue // historical date tags are not v1.7 sequence tags
+		}
+		if best == nil || seq > bestSequence {
 			dropSourceArchives(r)
 			r.Source = src.Kind
 			best = r
+			bestSequence = seq
+		} else if seq == bestSequence && r.TagName != best.TagName {
+			return nil, fmt.Errorf("%s publishes multiple compatibility tags for sequence %d", src.Kind, seq)
 		}
 	}
 	return best, nil

@@ -1,6 +1,7 @@
 package main
 
 import (
+	sharedprotocol "ccdlauncher/internal/protocol"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -8,9 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -46,38 +47,55 @@ const (
 // compatAsset is one official artifact. Kind is "cli" (default when empty),
 // "gui" (desktop installer) or "server" (the server program archive).
 type compatAsset struct {
-	Kind   string `json:"kind,omitempty"`
-	OS     string `json:"os,omitempty"`
-	Arch   string `json:"arch,omitempty"`
-	Name   string `json:"name"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size,omitempty"`
+	Kind             string `json:"kind,omitempty"`
+	OS               string `json:"os,omitempty"`
+	Arch             string `json:"arch,omitempty"`
+	Name             string `json:"name"`
+	SHA256           string `json:"sha256"`
+	Size             int64  `json:"size,omitempty"`
+	ExecutableSHA256 string `json:"executable_sha256,omitempty"`
+}
+
+type compatEvidence struct {
+	ProtocolSource       string `json:"protocol_source,omitempty"`
+	ProtocolSourceSHA256 string `json:"protocol_source_sha256,omitempty"`
+	ProtocolSourceURL    string `json:"protocol_source_url,omitempty"`
+	ProtocolConstant     int    `json:"protocol_constant,omitempty"`
+	ReleaseJSONSHA256    string `json:"release_json_sha256,omitempty"`
 }
 
 // compatClient is one official release the launcher knows about.
 type compatClient struct {
-	Version            string        `json:"version"`
-	Protocol           int           `json:"protocol"`
-	Tested             bool          `json:"tested"`
-	Approved           bool          `json:"approved"`
-	RecognitionOnly    bool          `json:"recognition_only,omitempty"`
-	MinLauncherVersion string        `json:"min_launcher_version,omitempty"`
-	ReleaseRepo        string        `json:"release_repo"`
-	ReleaseTag         string        `json:"release_tag"`
-	Notes              string        `json:"notes,omitempty"`
-	KnownIssues        []string      `json:"known_issues,omitempty"`
-	UpgradeRequirement string        `json:"upgrade_requirement,omitempty"`
-	Assets             []compatAsset `json:"assets"`
+	Version            string         `json:"version"`
+	Protocol           int            `json:"protocol"`
+	Tested             bool           `json:"tested"`
+	Approved           bool           `json:"approved"`
+	Revoked            bool           `json:"revoked,omitempty"`
+	RevocationReason   string         `json:"revocation_reason,omitempty"`
+	RecognitionOnly    bool           `json:"recognition_only,omitempty"`
+	MinLauncherVersion string         `json:"min_launcher_version,omitempty"`
+	ReleaseRepo        string         `json:"release_repo"`
+	ReleaseTag         string         `json:"release_tag"`
+	Notes              string         `json:"notes,omitempty"`
+	KnownIssues        []string       `json:"known_issues,omitempty"`
+	UpgradeRequirement string         `json:"upgrade_requirement,omitempty"`
+	UpstreamCommit     string         `json:"upstream_commit,omitempty"`
+	SourceEvidence     compatEvidence `json:"source_evidence,omitempty"`
+	Assets             []compatAsset  `json:"assets"`
 }
 
 // compatManifest is the signed document.
 type compatManifest struct {
-	Schema             int            `json:"schema"`
-	ManifestVersion    int            `json:"manifest_version"`
-	IssuedAt           string         `json:"issued_at"`
-	ExpiresAt          string         `json:"expires_at,omitempty"`
-	MinLauncherVersion string         `json:"min_launcher_version"`
-	Clients            []compatClient `json:"clients"`
+	Schema             int                         `json:"-"`
+	SchemaVersion      int                         `json:"-"`
+	Sequence           uint64                      `json:"-"`
+	ManifestVersion    int                         `json:"-"` // source compatibility for v1.6.6 callers; never serialized
+	IssuedAt           string                      `json:"issued_at"`
+	ExpiresAt          string                      `json:"expires_at,omitempty"`
+	MinLauncherVersion string                      `json:"min_launcher_version"`
+	Clients            []compatClient              `json:"clients"`
+	SigningKeys        []sharedprotocol.SigningKey `json:"signing_keys,omitempty"`
+	RevokedKeys        []string                    `json:"revoked_keys,omitempty"`
 }
 
 // embeddedCompatJSON is the bootstrap manifest. It is compiled in so a machine
@@ -85,8 +103,61 @@ type compatManifest struct {
 // incompatible one. It is NOT the update path: compat.json from a signed
 // launcher release supersedes it without rebuilding the launcher.
 //
-//go:embed packaging/compat.json
+//go:embed internal/protocol/compat.json
 var embeddedCompatJSON string
+
+// UnmarshalJSON accepts v1.6.6 cache fields during migration but normalizes
+// them to the independent schema_version/sequence model. MarshalJSON only
+// emits the v1.7 format.
+func (m *compatManifest) UnmarshalJSON(data []byte) error {
+	type wire struct {
+		Schema             int                         `json:"schema"`
+		SchemaVersion      int                         `json:"schema_version"`
+		ManifestVersion    int                         `json:"manifest_version"`
+		Sequence           uint64                      `json:"sequence"`
+		IssuedAt           string                      `json:"issued_at"`
+		ExpiresAt          string                      `json:"expires_at,omitempty"`
+		MinLauncherVersion string                      `json:"min_launcher_version"`
+		Clients            []compatClient              `json:"clients"`
+		SigningKeys        []sharedprotocol.SigningKey `json:"signing_keys,omitempty"`
+		RevokedKeys        []string                    `json:"revoked_keys,omitempty"`
+	}
+	var v wire
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	m.Schema = v.Schema
+	m.SchemaVersion = v.SchemaVersion
+	if m.SchemaVersion == 0 {
+		m.SchemaVersion = v.Schema
+	}
+	m.Sequence = v.Sequence
+	if m.Sequence == 0 && v.ManifestVersion > 0 {
+		m.Sequence = uint64(v.ManifestVersion)
+	}
+	m.ManifestVersion = int(m.Sequence)
+	m.IssuedAt, m.ExpiresAt, m.MinLauncherVersion, m.Clients = v.IssuedAt, v.ExpiresAt, v.MinLauncherVersion, v.Clients
+	m.SigningKeys, m.RevokedKeys = v.SigningKeys, v.RevokedKeys
+	return nil
+}
+
+func (m compatManifest) MarshalJSON() ([]byte, error) {
+	sequence := m.Sequence
+	if sequence == 0 && m.ManifestVersion > 0 {
+		sequence = uint64(m.ManifestVersion)
+	}
+	type wire struct {
+		SchemaVersion      int                         `json:"schema_version"`
+		Sequence           uint64                      `json:"sequence"`
+		IssuedAt           string                      `json:"issued_at"`
+		ExpiresAt          string                      `json:"expires_at,omitempty"`
+		MinLauncherVersion string                      `json:"min_launcher_version"`
+		Clients            []compatClient              `json:"clients"`
+		SigningKeys        []sharedprotocol.SigningKey `json:"signing_keys,omitempty"`
+		RevokedKeys        []string                    `json:"revoked_keys,omitempty"`
+	}
+	return json.Marshal(wire{SchemaVersion: manifestSchemaVersion(&m), Sequence: sequence, IssuedAt: m.IssuedAt, ExpiresAt: m.ExpiresAt, MinLauncherVersion: m.MinLauncherVersion, Clients: m.Clients, SigningKeys: m.SigningKeys, RevokedKeys: m.RevokedKeys})
+}
 
 func compatCachePath() string { return statePath(compatCacheName) }
 
@@ -104,16 +175,29 @@ func embeddedCompat() (*compatManifest, error) {
 // validateCompat rejects a manifest that could only make the launcher do
 // something unsafe.
 func validateCompat(m *compatManifest) error {
-	if m.Schema != 1 {
-		return fmt.Errorf("unsupported compatibility manifest schema %d", m.Schema)
+	return validateCompatMetadata(m, true)
+}
+
+// Store authenticates structure before durably recording an expiry decision.
+// Its callback must not reject expired accepted data before that transaction.
+func validateCompatMetadata(m *compatManifest, checkTime bool) error {
+	schema := m.Schema
+	if m.SchemaVersion != 0 {
+		if schema != 0 && schema != m.SchemaVersion {
+			return errors.New("compatibility manifest schema metadata conflicts")
+		}
+		schema = m.SchemaVersion
 	}
-	if m.ManifestVersion <= 0 {
+	if schema != 1 {
+		return fmt.Errorf("unsupported compatibility manifest schema %d", schema)
+	}
+	if m.ManifestVersion <= 0 && m.Sequence == 0 {
 		return errors.New("compatibility manifest has no version")
 	}
 	if m.ExpiresAt != "" {
 		if t, err := time.Parse(time.RFC3339, m.ExpiresAt); err != nil {
 			return fmt.Errorf("compatibility manifest expiry is unreadable: %w", err)
-		} else if nowFunc().After(t) {
+		} else if checkTime && !nowFunc().Before(t) {
 			return fmt.Errorf("compatibility manifest expired on %s — refusing to use it", m.ExpiresAt)
 		}
 	}
@@ -137,6 +221,21 @@ func validateCompat(m *compatManifest) error {
 		if c.Protocol <= 0 {
 			return fmt.Errorf("compatibility manifest has no protocol for %s", c.Version)
 		}
+		if c.UpstreamCommit != "" && (len(c.UpstreamCommit) != 40 || !isHex(c.UpstreamCommit)) {
+			return fmt.Errorf("compatibility manifest has an invalid upstream commit for %s", c.Version)
+		}
+		if c.SourceEvidence.ProtocolSourceSHA256 != "" && (len(c.SourceEvidence.ProtocolSourceSHA256) != 64 || !isHex(c.SourceEvidence.ProtocolSourceSHA256)) {
+			return fmt.Errorf("compatibility manifest has an invalid protocol-source digest for %s", c.Version)
+		}
+		if c.SourceEvidence.ProtocolConstant != 0 && c.SourceEvidence.ProtocolConstant != c.Protocol {
+			return fmt.Errorf("compatibility manifest protocol evidence disagrees for %s", c.Version)
+		}
+		if c.SourceEvidence.ReleaseJSONSHA256 != "" && (len(c.SourceEvidence.ReleaseJSONSHA256) != 64 || !isHex(c.SourceEvidence.ReleaseJSONSHA256)) {
+			return fmt.Errorf("compatibility manifest has an invalid release.json digest for %s", c.Version)
+		}
+		if c.Revoked && strings.TrimSpace(c.RevocationReason) == "" {
+			return fmt.Errorf("revoked client %s has no revocation reason", c.Version)
+		}
 		if c.ReleaseRepo != defaultRepo {
 			return fmt.Errorf("compatibility manifest points %s at %q, not the official repository %q", c.Version, c.ReleaseRepo, defaultRepo)
 		}
@@ -151,6 +250,9 @@ func validateCompat(m *compatManifest) error {
 		}
 		names := map[string]bool{}
 		for _, a := range c.Assets {
+			if a.ExecutableSHA256 != "" && (len(a.ExecutableSHA256) != 64 || !isHex(a.ExecutableSHA256)) {
+				return fmt.Errorf("invalid executable digest for %s", a.Name)
+			}
 			if a.Name == "" || a.Name == "." || a.Name == ".." || names[a.Name] || strings.ContainsAny(a.Name, `/\:?#`) {
 				return fmt.Errorf("compatibility manifest has an invalid artifact name for %s", c.Version)
 			}
@@ -223,32 +325,48 @@ func (c compatClient) serverAsset() (compatAsset, bool) {
 // newer than the bootstrap one, otherwise the bootstrap copy. The cached copy
 // is re-verified on every load, so a local edit cannot smuggle in a version.
 func loadCompat() (*compatManifest, string) {
-	embedded, eerr := embeddedCompat()
-	if eerr != nil {
-		return nil, eerr.Error()
+	if bundled, note, present := loadTrustedCompatBundle(); present {
+		if bundled != nil {
+			return bundled, note
+		}
+		return nil, note
 	}
-	data, err := os.ReadFile(compatCachePath())
+	state, err := loadProtocolTrustState()
 	if err != nil {
-		return embedded, ""
+		return nil, "protocol trust state unreadable; refusing fallback"
 	}
-	sig, err := os.ReadFile(statePath(compatCacheSigName))
+	if state.MaxSequence > 0 {
+		return nil, "no valid cached manifest at the persisted anti-rollback sequence"
+	}
+	embedded, err := embeddedCompat()
 	if err != nil {
-		return embedded, "cached compatibility manifest has no signature; using the built-in one"
+		return nil, err.Error()
 	}
-	if err := verifyDetached(data, sig); err != nil {
-		return embedded, "cached compatibility manifest failed signature verification; using the built-in one"
+	// Import a newer root-signed v1.6.6 cache into the same protected snapshot
+	// transaction. Keep the original files unchanged; they cannot subsequently
+	// override the committed sequence, expiry quarantine or revocations.
+	legacyPresent := false
+	if data, readErr := os.ReadFile(compatCachePath()); readErr == nil {
+		legacyPresent = true
+		if sig, sigErr := os.ReadFile(statePath(compatCacheSigName)); sigErr == nil && verifyDetached(data, sig) == nil {
+			var cached compatManifest
+			if json.Unmarshal(data, &cached) == nil && validateCompatMetadata(&cached, false) == nil && manifestSequence(&cached) > manifestSequence(embedded) {
+				decoded, decodeErr := parseSignatureFile(sig)
+				if decodeErr != nil {
+					return nil, decodeErr.Error()
+				}
+				if _, importErr := protocolStore().ImportLegacy(data, decoded); importErr != nil {
+					return nil, importErr.Error()
+				}
+				bundled, note, _ := loadTrustedCompatBundle()
+				return bundled, note
+			}
+		}
 	}
-	var cached compatManifest
-	if err := json.Unmarshal(data, &cached); err != nil {
-		return embedded, "cached compatibility manifest is unreadable; using the built-in one"
+	if legacyPresent {
+		return embedded, "legacy compatibility cache was invalid or older than the built-in mapping"
 	}
-	if err := validateCompat(&cached); err != nil {
-		return embedded, "cached compatibility manifest is not usable (" + err.Error() + "); using the built-in one"
-	}
-	if cached.ManifestVersion <= embedded.ManifestVersion {
-		return embedded, ""
-	}
-	return &cached, ""
+	return embedded, ""
 }
 
 // Only explicit maintenance may fall back to a launcher release. Startup
@@ -264,97 +382,114 @@ func refreshIndependentCompat(cfg *Config) (*compatManifest, string, error) {
 type signedCompat struct {
 	manifest  compatManifest
 	data, sig []byte
+	bundle    []byte
+	digest    string
 }
 
 func fetchCompat(ctx context.Context, rel *ghRelease) (*signedCompat, error) {
-	data, err := fetchReleaseBytesContext(ctx, rel, compatCacheName, 1<<20)
+	bundle, err := fetchReleaseBytesContext(ctx, rel, compatBundleName, 2<<20)
+	if err != nil {
+		return nil, fmt.Errorf("signed compatibility envelope unavailable: %w", err)
+	}
+	env, m, digest, err := parseCompatEnvelope(bundle)
 	if err != nil {
 		return nil, err
 	}
-	sig, err := fetchReleaseBytesContext(ctx, rel, compatCacheSigName, 1<<16)
-	if err != nil {
-		return nil, err
+	if strings.HasPrefix(rel.TagName, "compat-") && !strings.Contains(strings.TrimPrefix(rel.TagName, "compat-"), ".") {
+		seq, e := strconv.ParseUint(strings.TrimPrefix(rel.TagName, "compat-"), 10, 64)
+		if e != nil || seq == 0 || seq != env.Sequence || rel.TagName != fmt.Sprintf("compat-%d", seq) {
+			if st, se := loadProtocolTrustState(); se == nil && env.Sequence < st.MaxSequence {
+				return nil, fmt.Errorf("refusing compatibility manifest rollback from sequence %d to %d", st.MaxSequence, env.Sequence)
+			}
+			return nil, errors.New("compatibility tag does not match signed sequence")
+		}
 	}
-	if err := verifyDetached(data, sig); err != nil {
-		return nil, err
-	}
-	var m compatManifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("the downloaded compatibility manifest is unreadable: %w", err)
-	}
-	if err := validateCompat(&m); err != nil {
-		return nil, err
-	}
-	return &signedCompat{m, data, sig}, nil
+	return &signedCompat{manifest: *m, bundle: bundle, digest: digest}, nil
 }
 
 func refreshManifest(cfg *Config, independentOnly bool) (*compatManifest, string, error) {
+	var unlock func()
+	var err error
+	lockDeadline := time.Now().Add(protocolRefreshDeadline())
+	for {
+		unlock, err = protocolStore().Lock("compat.lock")
+		if err == nil {
+			break
+		}
+		if time.Now().After(lockDeadline) {
+			return nil, "", err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	defer unlock()
+	type answer struct {
+		source    string
+		candidate *signedCompat
+		err       error
+	}
+	sources := releaseSources(cfg)
+	answers := make(chan answer, len(sources))
+	ctx, cancel := context.WithTimeout(context.Background(), protocolRefreshDeadline())
+	defer cancel()
+	for _, src := range sources {
+		go func(src releaseSource) {
+			rel, e := latestCompatRelease(ctx, src)
+			var c *signedCompat
+			if e == nil && rel != nil {
+				c, e = fetchCompat(ctx, rel)
+			}
+			answers <- answer{src.Kind, c, e}
+		}(src)
+	}
 	var best *signedCompat
 	var warnings []string
-	var independent bool
-	for _, src := range releaseSources(cfg) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		rel, err := latestCompatRelease(ctx, src)
-		var candidate *signedCompat
-		if rel != nil {
-			independent = true
-			candidate, err = fetchCompat(ctx, rel)
-		}
-		cancel()
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("%s: %v", src.Kind, err))
+	seen := map[uint64]string{}
+	for range sources {
+		a := <-answers
+		if a.err != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: %v", a.source, a.err))
 			continue
 		}
-		if candidate == nil {
+		if a.candidate == nil {
 			continue
 		}
-		if best == nil || candidate.manifest.ManifestVersion > best.manifest.ManifestVersion {
-			best = candidate
-		} else if candidate.manifest.ManifestVersion == best.manifest.ManifestVersion && !reflect.DeepEqual(candidate.manifest, best.manifest) {
-			return nil, "", errors.New("mirrors disagree on the same signed manifest version")
+		seq := manifestSequence(&a.candidate.manifest)
+		if d, ok := seen[seq]; ok && d != a.candidate.digest {
+			return nil, "", errors.New("mirrors disagree on content for the same signed manifest sequence")
+		}
+		seen[seq] = a.candidate.digest
+		if best == nil || seq > manifestSequence(&best.manifest) {
+			best = a.candidate
 		}
 	}
 	note := strings.Join(warnings, "; ")
-	if !independent && !independentOnly {
-		rel, _, err := checkLatestRelease(cfg)
-		if err != nil {
-			return nil, note, err
-		}
-		best, err = fetchCompat(context.Background(), rel)
-		if err != nil {
-			return nil, note, err
+	if best == nil && !independentOnly {
+		for _, src := range sources {
+			rels, e := listReleases(ctx, src)
+			if e != nil {
+				continue
+			}
+			for i := range rels {
+				rel := &rels[i]
+				if rel.Draft || rel.Prerelease || strings.HasPrefix(rel.TagName, "compat-") {
+					continue
+				}
+				dropSourceArchives(rel)
+				c, e := fetchCompat(ctx, rel)
+				if e == nil && (best == nil || manifestSequence(&c.manifest) > manifestSequence(&best.manifest)) {
+					best = c
+				}
+			}
 		}
 	}
 	if best == nil {
 		return nil, note, fmt.Errorf("no verified independent compatibility manifest available (%s)", note)
 	}
-	// Serialize the final version check and cache write across GUI and CLI.
-	f, err := os.OpenFile(statePath("compat.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	m, err := defaultProtocolResolver.AcceptProtocolBundle(best.bundle)
 	if err != nil {
 		return nil, note, err
 	}
-	defer f.Close()
-	if err := lockActivity(f, true); err != nil {
-		return nil, note, err
-	}
-	m := &best.manifest
-	if old, _ := loadCompat(); old != nil {
-		if m.ManifestVersion < old.ManifestVersion {
-			return nil, note, fmt.Errorf("refusing a rollback of the manifest from v%d to v%d", old.ManifestVersion, m.ManifestVersion)
-		}
-		if m.ManifestVersion == old.ManifestVersion {
-			if !reflect.DeepEqual(m, old) {
-				return nil, note, errors.New("conflicting content for the same manifest version")
-			}
-			return old, note, nil
-		}
-	}
-	if err := writeFileAtomic(compatCachePath(), best.data, 0o600); err != nil {
-		return nil, note, err
-	}
-	if err := writeFileAtomic(statePath(compatCacheSigName), best.sig, 0o600); err != nil {
-		return nil, note, err
-	}
+	recordProtocolRefresh()
 	return m, note, nil
 }
 
@@ -412,17 +547,7 @@ func knownProtocols(m *compatManifest) string {
 // Recognition is not installation approval. A newer manifest may drop an
 // installer; that does not erase an exact built-in protocol record.
 func clientProtocol(version string) (int, bool) {
-	if m, _ := loadCompat(); m != nil {
-		if c, ok := m.client(version); ok {
-			return c.Protocol, true
-		}
-	}
-	if m, err := embeddedCompat(); err == nil {
-		if c, ok := m.client(version); ok {
-			return c.Protocol, true
-		}
-	}
-	return protocolSpokenBy(version)
+	return protocolManifestForVersion(version)
 }
 
 // ---------- client state ----------

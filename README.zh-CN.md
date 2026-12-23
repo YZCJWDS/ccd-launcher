@@ -2,13 +2,15 @@
 
 **简体中文 | [English](README.md)**
 
-**v1.6.6**：[Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.6) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.6)。签名覆盖的 `BUILD_COMMIT` 对应版本标签。发布不代表生产安装或验收。
+**v1.7.0（本地实施目标）**：协议兼容由 CLI、GUI、CCD-Admin 共用的 `internal/protocol` 解析器负责。当前仅本地实施，未提交、未发布、未部署。
 
 已初始化的 v1.6.2 或 v1.6.5 可直接升级：`ccd update --check` 确认目标 v1.6.6，在没有活动 CCD 会话时执行 `ccd update`，再用 `ccd -version` 和 `ccd -v` 核对。无需中间版本、重装官方组件或重新登录。保留原有 GUI 与 CLI 的链接。
 
 **更新自愿。** 普通启动只检查和提示，`ccd update --check` 只检查，不安装。决定替换启动器时再执行 `ccd update`。这些操作不会升级或降级官方客户端。v1.6.2 的 `update --plan` 可能触发自更新，不能用来预览。
 
 一个轻量、跨平台的启动器，用于启动 **官方** CC Desk Tunnel 终端客户端（`ccdt`）。本项目不会修改、重新打包或重新实现任何官方组件。
+
+内置清单只作离线引导；在线更新使用带独立 purpose、Ed25519 签名和单调 sequence 的单文件 `compat.bundle`。未知或已撤销版本拒绝启动，协议识别不代表允许安装。
 
 启动器只负责以下三件事：
 
@@ -20,7 +22,7 @@
 
 ## 公开版首次安装
 
-两端提供同一批 11 个附件。**公开 Release 不包含完整离线安装包、官方客户端、部署参数或 CCD-Admin 管理安装包。** 首次升级脚本仅供已有安装升级，新设备不运行该脚本。
+两端提供同一批 12 个附件（包含 `compat.bundle`）。**公开 Release 不包含完整离线安装包、官方客户端、部署参数或 CCD-Admin 管理安装包。** 首次升级脚本仅供已有安装升级，新设备不运行该脚本。
 
 1. 把 11 个附件按原名下载到一个空目录，排除平台自动生成的源码压缩包。使用独立可信的 v1.6.6 源码和 Python 3.10+、`cryptography`、Go 工具链，在源码根目录执行 `python -B packaging/release.py verify --dir <下载目录>`，核验两份 Ed25519 签名和全部签名摘要。确认 `BUILD_MODE` 为 `public`，`BUILD_COMMIT` 与可信版本标签对应的提交一致。任何不符都不要运行。
 2. Windows x64：把 `ccd-1.6.6-windows-amd64.exe` 复制到新目录，命名为 `CCD.exe`。可选的 `ccd-gui-1.6.6-windows-amd64.exe` 放在同一目录，命名为 `CCD-GUI.exe`。在该目录的 PowerShell 中运行 `.\CCD.exe -version`。

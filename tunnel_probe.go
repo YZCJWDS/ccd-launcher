@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	sharedprotocol "ccdlauncher/internal/protocol"
 )
 
 // listenEntriesFunc is a test hook; production uses the platform enumeration.
@@ -172,21 +174,6 @@ func healthOverTLS(conn *tls.Conn, addr string) (status string, protocol int, ad
 	return payload.Status, payload.ProtocolVersion, payload.Adapter, nil
 }
 
-// protocolForRelease maps an official release to the protocol version it
-// introduced. Releases that did not introduce a new protocol keep the previous
-// number, so an unknown release is reported as unknown rather than guessed.
-// Entries are taken verbatim from the official PROTOCOL_HISTORY
-// (packages/protocol/src/index.ts) of the release they name.
-var protocolForRelease = map[string]int{
-	"0.2.4": 10, "0.2.6": 11, "0.2.9": 12, "0.2.10": 13, "0.2.11": 14,
-	"0.2.12": 15, "0.3.0": 16, "0.3.2": 17, "0.3.3": 18, "0.3.5": 19,
-	"0.3.6": 20, "0.3.7": 21, "0.3.8": 22, "0.3.10": 23, "0.3.12": 24,
-	"0.3.14": 25, "0.3.15": 26, "0.3.16": 27, "0.3.17": 28, "0.3.18": 29,
-	"0.3.22": 30, "0.3.23": 31, "0.3.25": 32, "0.3.26": 33,
-	"0.3.28": 34, "0.3.29": 35, "0.3.30": 36,
-	"0.3.31": 37, "0.3.32": 38,
-}
-
 // compareVersions compares two plain x.y.z version strings. ok is false when
 // either side is not such a triple.
 func compareVersions(a, b string) (int, bool) {
@@ -225,33 +212,16 @@ func parseVersion(v string) ([3]int, bool) {
 // protocolIntroducedBy returns the protocol number a release introduced, and
 // whether that is known.
 func protocolIntroducedBy(version string) (int, bool) {
-	if v, ok := protocolForRelease[version]; ok {
-		return v, true
-	}
-	return 0, false
+	return sharedprotocol.Lookup(version)
 }
 
 // Only exact historical records are evidence. A missing version may have
 // changed the protocol even if the local history has not been updated yet.
 func protocolSpokenBy(version string) (int, bool) {
-	switch version {
-	case "0.3.24":
-		return 31, true
-	case "0.3.27":
-		return 33, true
-	case "0.3.33":
-		return 38, true
-	}
-	return protocolIntroducedBy(version)
+	return sharedprotocol.Lookup(version)
 }
 
 // highestKnownProtocol is the newest protocol number this launcher knows.
 func highestKnownProtocol() int {
-	best := 0
-	for _, v := range protocolForRelease {
-		if v > best {
-			best = v
-		}
-	}
-	return best
+	return sharedprotocol.HighestProtocol()
 }

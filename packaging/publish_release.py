@@ -114,11 +114,18 @@ def main(argv=None, *, compat=False):
     mode.add_argument("--publish", action="store_true", help="explicitly permit both uploads")
     args = parser.parse_args(argv)
     tag = args.tag if compat else "v" + args.version
-    if compat and not re.fullmatch(r"compat-\d{4}\.\d{2}\.\d{2}", tag):
-        raise PublishError("compatibility tag must be compat-YYYY.MM.DD")
+    if compat and not re.fullmatch(r"compat-[1-9][0-9]*", tag):
+        raise PublishError("new compatibility releases require the unique monotonic tag compat-<sequence>; historical date tags are verify-only")
     source = args.dir or Path(g.LAUNCHER) / f"release-public-{args.version}"
     signed = verify_local(source, args.version)
-    names = ["compat.json", "compat.json.ed25519"] if compat else list(signed.hashes)
+    if compat:
+        try:
+            manifest = json.loads((source / "compat.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, KeyError) as exc:
+            raise PublishError(f"cannot read compatibility sequence: {exc}") from exc
+        if tag != f"compat-{manifest.get('sequence')}":
+            raise PublishError("compatibility tag must equal the manifest sequence")
+    names = ["compat.json", "compat.json.ed25519", "compat.bundle"] if compat else list(signed.hashes)
     check_gitee_local_sizes(source, names)
     notes = changelog_notes(args.version) if not compat else f"Signed compatibility manifest from {signed.commit}"
     with tempfile.TemporaryDirectory(prefix="ccd-publish-") as tmp:

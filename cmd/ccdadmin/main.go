@@ -23,11 +23,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	sharedprotocol "ccdlauncher/internal/protocol"
 )
 
 const (
 	appName    = "ccd-admin"
-	appVersion = "1.1.0"
+	appVersion = "1.2.0"
 	// No deployment values are compiled in: the admin computer already stores
 	// its management connection in ~/.ccd/admin.json, and a fresh install asks
 	// for the host. Keeping the address out of the source means a published
@@ -77,6 +79,9 @@ func main() {
 		return
 	}
 	fmt.Printf("%s %s — 设备授权管理端（仅在管理电脑运行；不内置任何私钥）\n", appName, appVersion)
+	if manifest, err := sharedprotocol.LoadEmbedded(); err == nil {
+		fmt.Printf("内置可信协议记录：schema %d / sequence %d；协议识别不授予客户端安装批准。\n", manifest.SchemaVersion, manifest.Sequence)
+	}
 	cfg := loadAdminConfig()
 	if cfg == nil {
 		cfg = adminWizard()

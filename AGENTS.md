@@ -107,7 +107,7 @@ A successful cross-compile is not a successful run: an unrun platform is
 | config (atomic, unknown fields preserved) | `config.go`, `main.go` |
 | build-time deployment profile | `deploy.go` |
 | launcher self-update | `update.go`, `update_replace*.go`, `signing.go` |
-| official client manifest | `compat.go`, `packaging/compat.json` |
+| official client manifest | `internal/protocol/`, `compat.go`, signed `compat.bundle` |
 | activation codes, device side | `activation.go`, `internal/activation/` |
 | activation codes, CCD-Admin and server scripts | `cmd/ccdadmin/activation.go`, `cmd/ccdadmin/enroll_scripts.go`, `cmd/ccdadmin/ccd-enroll.sh` |
 | real-sshd regression for activation codes | `packaging/enroll/` |

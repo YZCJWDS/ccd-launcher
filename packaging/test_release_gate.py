@@ -1,6 +1,7 @@
 """Run with python -B -m unittest discover -s packaging -p test_release_gate.py."""
 
 import contextlib
+import base64
 import io
 import json
 import os
@@ -18,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release
 import build_packages
 import publish_gate
+import discover_compat
 
 
 VERSION = "1.6.3"
@@ -46,7 +48,7 @@ var buildCommit = "dev"
 var buildMode = "source"
 func main() { if buildMode == "private" { println("private") }; println(buildVersion, buildCommit) }
 '''
-COMPAT = {"schema": 1, "manifest_version": 1, "clients": [{
+COMPAT = {"schema_version": 1, "sequence": 1, "clients": [{
     "version": "0.0.1", "protocol": 1, "release_repo": "sun168567/cc-desk-tunnel",
     "release_tag": "v0.0.1", "assets": [{"os": "linux", "arch": "amd64", "sha256": "1" * 64}]
 }]}
@@ -71,7 +73,7 @@ class Fixture:
         self.write("main.go", MAIN)
         self.write("signing.go", f'package main\nvar releasePublicKeyB64 = "{self.pub}"\n')
         self.write("cmd/ccdgui/main.go", GUI)
-        self.write("packaging/compat.json", json.dumps(COMPAT))
+        self.write("internal/protocol/compat.json", json.dumps(COMPAT))
         self.write("packaging/first_upgrade_template.sh", "#!/bin/sh\n# @VERSION@ @SHA_AMD64@ @SHA_ARM64@\n")
         for name in ("install.ps1", "install.cmd", "uninstall.ps1", "uninstall.cmd"):
             self.write("packaging/windows/" + name, "# fixture\n")
@@ -106,7 +108,7 @@ class Fixture:
 
     def patch(self):
         return mock.patch.multiple(release, LAUNCHER=str(self.root), DEFAULT_KEY=str(self.key),
-                                   DEFAULT_COMPAT=str(self.root / "packaging/compat.json"),
+                                   DEFAULT_COMPAT=str(self.root / "internal/protocol/compat.json"),
                                    PROTECTED_DIRS=[self.root / "dist", self.root.parent / "packages"])
 
     def build(self, *args):
@@ -115,6 +117,39 @@ class Fixture:
 
     def sign(self, directory, file="SHA256SUMS"):
         release.sign_file(self.keys["private_key_b64"], directory / file, directory / (file + ".ed25519"))
+
+
+class CompatibilityEnvelopeTests(unittest.TestCase):
+    def test_single_file_envelope_is_purpose_bound_and_sequence_preserving(self):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ed25519
+
+        key = ed25519.Ed25519PrivateKey.generate()
+        raw = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                serialization.NoEncryption())
+        public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        secret = base64.b64encode(raw).decode()
+        pub = base64.b64encode(public).decode()
+        manifest = json.loads(json.dumps(COMPAT))
+        manifest["schema_version"] = 1
+        manifest["sequence"] = 42
+        bundle = release.sign_compat_bundle(secret, manifest)
+        self.assertEqual(release.verify_compat_bundle(pub, bundle), manifest)
+        envelope = json.loads(bundle)
+        self.assertEqual(envelope["purpose"], "ccd.compatibility.manifest.v1")
+        self.assertEqual(envelope["sequence"], 42)
+        envelope["purpose"] = "ccd.launcher.release.v1"
+        with self.assertRaisesRegex(release.ReleaseError, "purpose"):
+            release.verify_compat_bundle(pub, json.dumps(envelope).encode())
+
+    def test_upstream_protocol_evidence_is_exact_and_assets_are_classified(self):
+        self.assertEqual(discover_compat.protocol_evidence(b"export const PROTOCOL_VERSION = 38;\n"), 38)
+        with self.assertRaisesRegex(ValueError, "no PROTOCOL_VERSION"):
+            discover_compat.protocol_evidence(b"export const PROTOCOL_VERSION = unknown;")
+        self.assertEqual(discover_compat.classify_asset("ccdt-0.3.34-linux-arm64.tar.gz"),
+                         {"kind": "cli", "os": "linux", "arch": "arm64"})
+        self.assertEqual(discover_compat.classify_asset("CC-Desk-Tunnel-Setup-0.3.34-x64.exe"),
+                         {"kind": "gui", "os": "windows", "arch": "amd64"})
 
 
 class SourceGateTests(unittest.TestCase):
@@ -309,7 +344,7 @@ class BuildGateTests(unittest.TestCase):
 
     def test_end_to_end(self):
         f = self.f
-        self.assertEqual(len(list(f.out.iterdir())), 11)
+        self.assertEqual(len(list(f.out.iterdir())), 12)
         self.assertEqual((f.out / "BUILD_MODE").read_bytes(), b"public\n")
         self.assertEqual((f.out / "BUILD_COMMIT").read_bytes(), (f.sha + "\n").encode())
         digest = release.sha256_file(f.out / "BUILD_COMMIT")

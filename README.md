@@ -2,7 +2,7 @@
 
 **[简体中文](README.zh-CN.md) | English**
 
-**v1.6.6**: [Gitee](https://gitee.com/yzcjwds/ccd-launcher/releases/tag/v1.6.6) | [GitHub](https://github.com/YZCJWDS/ccd-launcher/releases/tag/v1.6.6). The signed `BUILD_COMMIT` identifies the exact tagged build. Release does not imply deployment.
+**v1.7.0 (local implementation target)**: protocol compatibility uses a signed, sequence-numbered `compat.bundle` and a shared ProtocolResolver. This work is local only and has not been published or deployed.
 
 For an initialized v1.6.2 or v1.6.5 installation, check that `ccd update --check` offers v1.6.6, then run `ccd update` when no CCD session is active. Verify with `ccd -version` and `ccd -v`. No intermediate version, client installation or new login is needed.
 
@@ -13,6 +13,12 @@ The historical v1.6.2 tag was not moved. `ffb0894` preserves the working sources
 A thin, cross-platform starter for the **official** CC Desk Tunnel terminal
 client (`ccdt`). It does not modify, repackage or re-implement any official
 component.
+
+Protocol compatibility is resolved by one shared `internal/protocol` resolver.
+The embedded map is an offline bootstrap; accepted updates arrive as a
+purpose-bound, Ed25519-signed `compat.bundle` with an independent monotonic
+sequence. Recognition never approves installation, and revoked or unknown
+versions fail closed.
 
 The launcher owns exactly three things:
 
@@ -34,7 +40,7 @@ while `ssh` runs and is deleted afterwards.
 
 ## First installation (public release)
 
-Both mirrors offer the same 11 attachments. **No full offline installer, official
+Both mirrors offer the same 12 attachments, including `compat.bundle`. **No full offline installer, official
 client, deployment profile or CCD-Admin installer is included.** The first-upgrade
 script is for existing installations, not for setting up a new device.
 

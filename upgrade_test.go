@@ -309,11 +309,32 @@ func TestCrossProtocolRequiresFreshIndependentVersions(t *testing.T) {
 	m, _ := embeddedCompat()
 	// Distinct runtime fixtures on one protocol; never infer server from either.
 	for _, v := range []string{"0.3.23", "0.3.24"} {
-		c := m.Clients[1]
-		c.Version = v
-		m.Clients = append(m.Clients, c)
+		if idx := func() int {
+			for i := range m.Clients {
+				if m.Clients[i].Version == v {
+					return i
+				}
+			}
+			return -1
+		}(); idx >= 0 {
+			m.Clients[idx].Tested, m.Clients[idx].Approved = true, true
+			m.Clients[idx].RecognitionOnly = false
+			m.Clients[idx].MinLauncherVersion = "1.6.0"
+			m.Clients[idx].Protocol = 32 // fixture a server-approved rollback candidate for protocol 32
+			m.Clients[idx].Assets = []compatAsset{{Kind: "cli", OS: runtime.GOOS, Arch: runtime.GOARCH, Name: "fixture-cli-" + v, SHA256: strings.Repeat("a", 64)}, {Kind: "gui", OS: runtime.GOOS, Arch: runtime.GOARCH, Name: "fixture-gui-" + v, SHA256: strings.Repeat("a", 64)}}
+		} else {
+			c := m.Clients[1]
+			c.Version = v
+			m.Clients = append(m.Clients, c)
+		}
 	}
-	m.Clients[2].Tested, m.Clients[2].Approved = true, true
+	if c, ok := m.client("0.3.27"); ok {
+		for i := range m.Clients {
+			if m.Clients[i].Version == c.Version {
+				m.Clients[i].Tested, m.Clients[i].Approved = true, true
+			}
+		}
+	}
 	observe := func(version string, age time.Duration) {
 		data, _ := json.Marshal(map[string]any{"Endpoint": endpointID(f.cfg), "Version": version, "Checked": nowFunc().UTC().Add(-age)})
 		if err := writeFileAtomic(statePath("server-observation.json"), data, 0600); err != nil {

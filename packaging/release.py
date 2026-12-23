@@ -41,7 +41,7 @@ import tempfile
 LAUNCHER = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(LAUNCHER)
 DEFAULT_KEY = os.path.join(REPO, "secrets", "ccd-release-ed25519.json")
-DEFAULT_COMPAT = os.path.join(LAUNCHER, "packaging", "compat.json")
+DEFAULT_COMPAT = os.path.join(LAUNCHER, "internal", "protocol", "compat.json")
 DEFAULT_GITEE_REPO = "yzcjwds/ccd-launcher"
 DEFAULT_GITHUB_REPO = "YZCJWDS/ccd-launcher"
 
@@ -135,6 +135,52 @@ def sign_file(priv_b64: str, path: str, sig_path: str) -> None:
     with open(sig_path, "w", encoding="utf-8", newline="\n") as f:
         f.write("# CCD launcher release signature (ed25519, base64 of the raw 64-byte signature)\n")
         f.write(base64.b64encode(sig).decode() + "\n")
+
+
+def sign_compat_bundle(priv_b64: str, manifest: dict) -> bytes:
+    """Create a single purpose-bound envelope for the protocol manifest."""
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    payload = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    purpose, key_id = "ccd.compatibility.manifest.v1", "release-v1"
+    schema, sequence = manifest["schema_version"], manifest["sequence"]
+    digest = hashlib.sha256(payload).hexdigest()
+    message = f"{purpose}\n{key_id}\n{schema}\n{sequence}\n{digest}".encode("ascii")
+    private = ed25519.Ed25519PrivateKey.from_private_bytes(base64.b64decode(priv_b64))
+    signature = base64.b64encode(private.sign(message)).decode("ascii")
+    envelope = {
+        "purpose": purpose, "key_id": key_id,
+        "schema_version": schema, "sequence": sequence,
+        "payload": base64.b64encode(payload).decode("ascii"),
+        "signature": signature,
+    }
+    return (json.dumps(envelope, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def verify_compat_bundle(pub_b64: str, data: bytes) -> dict:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    try:
+        envelope = json.loads(data)
+        if envelope.get("purpose") != "ccd.compatibility.manifest.v1" or envelope.get("key_id") != "release-v1":
+            raise ReleaseError("compatibility bundle purpose or key id mismatch")
+        raw = base64.b64decode(envelope["payload"], validate=True)
+        payload = json.loads(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        schema, sequence = envelope["schema_version"], envelope["sequence"]
+        message = f"{envelope['purpose']}\n{envelope['key_id']}\n{schema}\n{sequence}\n{digest}".encode("ascii")
+        signature = base64.b64decode(envelope["signature"], validate=True)
+        public = ed25519.Ed25519PublicKey.from_public_bytes(base64.b64decode(pub_b64, validate=True))
+        public.verify(signature, message)
+        if payload.get("schema_version") != schema or payload.get("sequence") != sequence:
+            raise ReleaseError("compatibility bundle metadata does not match payload")
+        validate_compat(payload)
+        return payload
+    except ReleaseError:
+        raise
+    except (InvalidSignature, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ReleaseError("compatibility bundle signature or structure is invalid") from exc
 
 
 def verify_file(pub_b64: str, path: str, sig_path: str) -> bytes:
@@ -292,7 +338,7 @@ def check_tree(root: Path, commit: str, *, detached: bool) -> None:
         if actual != oid.decode("ascii"):
             raise ReleaseError(f"{rel} differs from its committed blob")
         files.add(rel)
-    if not {"main.go", "signing.go", "go.mod", "packaging/compat.json",
+    if not {"main.go", "signing.go", "go.mod", "internal/protocol/compat.json",
             "packaging/first_upgrade_template.sh"} <= files:
         raise ReleaseError("Missing tracked release source files")
     if detached:
@@ -353,10 +399,10 @@ def load_compat(path: str) -> dict:
 
 
 def validate_compat(m: dict) -> None:
-    if m.get("schema") != 1:
-        raise ReleaseError("compat.json 的 schema 必须是 1")
-    if not isinstance(m.get("manifest_version"), int) or m["manifest_version"] <= 0:
-        raise ReleaseError("compat.json 需要正整数 manifest_version")
+    if m.get("schema_version") != 1:
+        raise ReleaseError("compat.json 的 schema_version 必须是 1")
+    if not isinstance(m.get("sequence"), int) or m["sequence"] <= 0:
+        raise ReleaseError("compat.json 需要正整数 sequence")
     clients = m.get("clients") or []
     if not clients:
         raise ReleaseError("compat.json 没有任何客户端条目")
@@ -697,12 +743,16 @@ def sign_stage(args, root: Path, out_dir: Path, commit: str, key: dict) -> None:
     os.chmod(script_path, 0o755)
     staged.append(script_name)
 
-    compat = load_compat(root / "packaging" / "compat.json")
+    compat = load_compat(root / "internal" / "protocol" / "compat.json")
     compat_dst = os.path.join(out_dir, "compat.json")
     with open(compat_dst, "w", encoding="utf-8", newline="\n") as f:
         json.dump(compat, f, indent=2, ensure_ascii=False)
         f.write("\n")
     staged.append("compat.json")
+    bundle_dst = os.path.join(out_dir, "compat.bundle")
+    with open(bundle_dst, "wb") as f:
+        f.write(sign_compat_bundle(key["private_key_b64"], compat))
+    staged.append("compat.bundle")
 
     write_lf(out_dir / "BUILD_COMMIT", commit + "\n")
     staged.append("BUILD_COMMIT")
@@ -726,7 +776,7 @@ def sign_stage(args, root: Path, out_dir: Path, commit: str, key: dict) -> None:
     sums_path = os.path.join(out_dir, "SHA256SUMS")
     write_lf(sums_path, "\n".join(sorted(sums)) + "\n")
 
-    print("[*] 签名 SHA256SUMS 与 compat.json")
+    print("[*] 签名 SHA256SUMS、compat.json 与 purpose-bound compat.bundle")
     sign_file(key["private_key_b64"], sums_path, sums_path + ".ed25519")
     sign_file(key["private_key_b64"], compat_dst, compat_dst + ".ed25519")
 
@@ -748,7 +798,7 @@ def verify_release_dir(directory, pub_b64: str, *, version=None, commit=None, re
         if path.is_symlink() or not path.is_file():
             raise ReleaseError(f"Unexpected release entry: {path.name}")
         files.add(path.name)
-    missing = (SIDECARS | {"compat.json"}) - files
+    missing = (SIDECARS | {"compat.json", "compat.bundle"}) - files
     if missing:
         raise ReleaseError(f"Missing release files: {sorted(missing)}")
 
@@ -756,6 +806,9 @@ def verify_release_dir(directory, pub_b64: str, *, version=None, commit=None, re
     sums = verify_file(pub_b64, root / "SHA256SUMS", root / "SHA256SUMS.ed25519")
     compat = verify_file(pub_b64, root / "compat.json", root / "compat.json.ed25519")
     validate_compat(json.loads(compat))
+    bundle = verify_compat_bundle(pub_b64, (root / "compat.bundle").read_bytes())
+    if bundle != json.loads(compat):
+        raise ReleaseError("compat.bundle payload differs from compat.json")
     listed = {}
     for line in sums.decode("ascii").splitlines():
         if not line:
@@ -782,7 +835,7 @@ def verify_release_dir(directory, pub_b64: str, *, version=None, commit=None, re
         if len(versions) != 1:
             raise ReleaseError("Cannot determine release version from SHA256SUMS")
         version = versions.pop()
-    required = {name for _, name, _ in binaries(version)} | {"compat.json"}
+    required = {name for _, name, _ in binaries(version)} | {"compat.json", "compat.bundle"}
     # v1.6.0 predated the first-upgrade script. Through v1.6.2 there was no
     # signed commit. This compatibility path is never used for publication.
     if "BUILD_COMMIT" in listed or tuple(map(int, version.split("."))) > (1, 6, 2):

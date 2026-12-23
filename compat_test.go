@@ -120,6 +120,14 @@ func TestCompatManifestValidation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		first, _ := m.client("0.3.22")
+		clients := []compatClient{first}
+		for _, c := range m.Clients {
+			if c.Version != first.Version {
+				clients = append(clients, c)
+			}
+		}
+		m.Clients = clients
 		return m
 	}
 	cases := []struct {
@@ -128,7 +136,7 @@ func TestCompatManifestValidation(t *testing.T) {
 		want   string
 	}{
 		{"schema", func(m *compatManifest) { m.Schema = 2 }, "schema"},
-		{"version", func(m *compatManifest) { m.ManifestVersion = 0 }, "no version"},
+		{"version", func(m *compatManifest) { m.Sequence = 0; m.ManifestVersion = 0 }, "no version"},
 		{"expired", func(m *compatManifest) { m.ExpiresAt = "2020-01-01T00:00:00Z" }, "expired"},
 		{"future launcher", func(m *compatManifest) { m.MinLauncherVersion = "99.0.0" }, "needs launcher"},
 		{"no clients", func(m *compatManifest) { m.Clients = nil }, "no official clients"},
@@ -159,6 +167,7 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 	priv := newTestSigner(t)
 	m, _ := embeddedCompat()
 	m.ManifestVersion = 7
+	m.Sequence = 8
 	m.Clients[1].Notes = "cached copy"
 	body, _ := json.Marshal(m)
 	if err := os.MkdirAll(stateDir(), 0o700); err != nil {
@@ -174,21 +183,22 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 	if note != "" {
 		t.Fatalf("unexpected note: %s", note)
 	}
-	if got.ManifestVersion != 7 || got.Clients[1].Notes != "cached copy" {
+	if got.Sequence != 8 || got.Clients[1].Notes != "cached copy" {
 		t.Fatalf("the signed cache should win: %+v", got)
 	}
 
-	// Tamper with the cached bytes: the signature no longer matches.
+	// Import preserved the signed snapshot. Editing the obsolete source file
+	// must not roll the accepted sequence back to bootstrap.
 	tampered := bytes.Replace(body, []byte("cached copy"), []byte("evil copy"), 1)
 	if err := os.WriteFile(compatCachePath(), tampered, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 5 {
-		t.Fatalf("a tampered cache must fall back to the built-in manifest: v%d note=%q", got.ManifestVersion, note)
+	if got == nil || note != "" || got.Sequence != 8 || got.Clients[1].Notes != "cached copy" {
+		t.Fatalf("tampering with legacy source replaced the committed snapshot: manifest=%+v note=%q", got, note)
 	}
 
-	// A cache signed by another key is refused too.
+	// A foreign signature on the obsolete source cannot replace it either.
 	if err := os.WriteFile(compatCachePath(), body, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -197,8 +207,14 @@ func TestLoadCompatPrefersSignedCacheAndIgnoresTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, note = loadCompat()
-	if note == "" || got.ManifestVersion != 5 {
-		t.Fatalf("a foreign signature must be refused: v%d note=%q", got.ManifestVersion, note)
+	if got == nil || note != "" || got.Sequence != 8 || got.Clients[1].Notes != "cached copy" {
+		t.Fatalf("foreign legacy source replaced the committed snapshot: manifest=%+v note=%q", got, note)
+	}
+	if err := os.WriteFile(compatBundlePath(), tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, note = loadCompat(); got != nil || note == "" {
+		t.Fatal("corrupted protected legacy snapshot fell back instead of refusing")
 	}
 }
 
@@ -207,6 +223,7 @@ func TestLoadCompatIgnoresAnOlderCachedManifest(t *testing.T) {
 	priv := newTestSigner(t)
 	m, _ := embeddedCompat()
 	m.ManifestVersion = 3
+	m.Sequence = 3
 	m.Clients = m.Clients[:3]
 	body, _ := json.Marshal(m)
 	if err := os.MkdirAll(stateDir(), 0o700); err != nil {
@@ -218,8 +235,8 @@ func TestLoadCompatIgnoresAnOlderCachedManifest(t *testing.T) {
 	if err := os.WriteFile(statePath(compatCacheSigName), signBytes(priv, body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := loadCompat(); got.ManifestVersion != 5 {
-		t.Fatalf("got v%d", got.ManifestVersion)
+	if got, _ := loadCompat(); got.Sequence != 7 {
+		t.Fatalf("got sequence %d", got.Sequence)
 	}
 	if p, ok := clientProtocol("0.3.30"); !ok || p != 36 {
 		t.Fatalf("older cache hid 0.3.30: %d", p)
@@ -230,47 +247,43 @@ func TestRefreshCompatVerifiesSignatureExpiryAndRollback(t *testing.T) {
 	testHome(t)
 	priv := newTestSigner(t)
 	m, _ := embeddedCompat()
-	m.ManifestVersion = 6
-	body, _ := json.Marshal(m)
-	f := newFakeGiteeRelease(t, "v9.9.9", map[string][]byte{
-		compatCacheName:    body,
-		compatCacheSigName: signBytes(priv, body),
-	})
+	m.ManifestVersion = 0
+	m.Sequence = 8
+	bundle := makeTestCompatBundle(t, priv, m)
+	f := newFakeGiteeRelease(t, "compat-8", map[string][]byte{compatBundleName: bundle})
 	cfg := updateCfgGitee()
 
 	got, note, err := refreshCompat(cfg)
 	if err != nil || note != "" {
 		t.Fatalf("refresh failed: %v %s", err, note)
 	}
-	if got.ManifestVersion != 6 {
-		t.Fatalf("got v%d", got.ManifestVersion)
+	if got.Sequence != 8 {
+		t.Fatalf("got sequence %d", got.Sequence)
 	}
-	if _, err := os.Stat(compatCachePath()); err != nil {
+	if _, err := os.Stat(compatBundlePath()); err != nil {
 		t.Fatal("the verified manifest was not cached")
 	}
 
 	// An older manifest version is a rollback attempt.
-	m.ManifestVersion = 2
-	body2, _ := json.Marshal(m)
-	f.files[compatCacheName] = body2
-	f.files[compatCacheSigName] = signBytes(priv, body2)
+	m.Sequence = 7
+	bundle2 := makeTestCompatBundle(t, priv, m)
+	f.files[compatBundleName] = bundle2
 	if _, _, err := refreshCompat(cfg); err == nil || !strings.Contains(err.Error(), "rollback") {
 		t.Fatalf("a manifest rollback must be refused, got %v", err)
 	}
 
 	// Expired manifest.
-	m.ManifestVersion = 4
+	m.Sequence = 9
 	m.ExpiresAt = "2020-01-01T00:00:00Z"
-	body3, _ := json.Marshal(m)
-	f.files[compatCacheName] = body3
-	f.files[compatCacheSigName] = signBytes(priv, body3)
+	bundle3 := makeTestCompatBundle(t, priv, m)
+	f.files[compatBundleName] = bundle3
 	if _, _, err := refreshCompat(cfg); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("an expired manifest must be refused, got %v", err)
 	}
 
 	// Wrong signature.
 	_, rogue, _ := ed25519.GenerateKey(rand.Reader)
-	f.files[compatCacheSigName] = signBytes(rogue, body3)
+	f.files[compatBundleName] = makeTestCompatBundle(t, rogue, m)
 	if _, _, err := refreshCompat(cfg); err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Fatalf("a bad signature must be refused, got %v", err)
 	}

@@ -57,7 +57,7 @@ const (
 // appVersion is a variable (not a constant) so a test or a release build can
 // stamp it with -ldflags "-X main.appVersion=x.y.z"; the packaging script reads
 // the value from this declaration.
-var appVersion = "1.6.6"
+var appVersion = "1.7.0"
 var buildCommit = "dev"
 
 type Config struct {
@@ -189,6 +189,7 @@ func main() {
 	log.logf("ccd %s starting action=%s build_mode=%s argv=%q", appVersion, opts.action, buildMode, os.Args[1:])
 
 	cfg, _ := loadConfig()
+	scheduleCompatRefresh(cfg)
 	if opts.action == actSetup {
 		cfg = runWizard(cfg)
 		cfg.SetupState = "ready"
@@ -1426,13 +1427,20 @@ func checkProtocol(cfg *Config, h *tunnelHandle, clientVer string, log *Logger) 
 		return protoUnknown
 	}
 	serverProto := h.probe.Protocol
+	if state, err := loadProtocolTrustState(); err != nil {
+		outln("[!] protocol trust state is unreadable; refusing to start.")
+		return protoUnknown
+	} else if reason, revoked := state.Revoked[clientVer]; revoked {
+		outf("[!] ccdt %s is revoked: %s; refusing to start.\n", orUnknownVersion(clientVer), reason)
+		return protoUnknown
+	}
 	clientProto, known := clientProtocol(clientVer)
 	if !known && clientVer != "" {
 		m, _, err := refreshIndependentCompat(cfg)
 		if err != nil {
 			outf("[!] signed compatibility refresh failed: %v\n", err)
-		} else if c, ok := m.client(clientVer); ok {
-			clientProto, known = c.Protocol, true
+		} else {
+			clientProto, known, _ = defaultProtocolResolver.ResolveClient(m, clientVer)
 		}
 	}
 	if !known {
